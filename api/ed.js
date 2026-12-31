@@ -1,13 +1,36 @@
 
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes
+} from "node:crypto";
+
 const API_BASE = "https://api.ecoledirecte.com/v3";
 const API_VERSION = "4.104.6";
 
-const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0";
+const COOKIE_NAME = "kolybri_session";
+const COOKIE_MAX_AGE = 60 * 60 * 4;
+const MAX_COOKIE_LENGTH = 3800;
 
-/* =========================
-   RÉPONSES DU SERVEUR
-========================= */
+const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36";
+
+/* =========================================
+   CONFIGURATION ET RÉPONSES
+========================================= */
+
+function getEncryptionKey() {
+  const secret = process.env.KOLYBRI_SESSION_SECRET;
+
+  if (!secret || secret.length < 32) {
+    throw new Error(
+      "La protection des sessions n'est pas configurée sur le serveur."
+    );
+  }
+
+  return createHash("sha256").update(secret).digest();
+}
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -15,9 +38,122 @@ function send(res, status, data) {
     "Content-Type",
     "application/json; charset=utf-8"
   );
-  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Cache-Control", "no-store, private");
+  res.setHeader("Pragma", "no-cache");
   res.end(JSON.stringify(data));
 }
+
+function setSessionCookie(res, session) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    getEncryptionKey(),
+    iv
+  );
+
+  const encrypted = Buffer.concat([
+    cipher.update(JSON.stringify(session), "utf8"),
+    cipher.final()
+  ]);
+
+  const tag = cipher.getAuthTag();
+
+  const value = Buffer.concat([
+    iv,
+    tag,
+    encrypted
+  ]).toString("base64url");
+
+  if (value.length > MAX_COOKIE_LENGTH) {
+    throw new Error(
+      "La session est trop volumineuse pour être conservée dans un cookie sécurisé."
+    );
+  }
+
+  res.setHeader(
+    "Set-Cookie",
+    `${COOKIE_NAME}=${value}; Path=/api/ed; HttpOnly; Secure; SameSite=Lax; Max-Age=${COOKIE_MAX_AGE}`
+  );
+}
+
+function clearSessionCookie(res) {
+  res.setHeader(
+    "Set-Cookie",
+    `${COOKIE_NAME}=; Path=/api/ed; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
+  );
+}
+
+function readSessionCookie(req) {
+  const header = req.headers.cookie || "";
+
+  const item = header
+    .split(";")
+    .map(part => part.trim())
+    .find(part => part.startsWith(`${COOKIE_NAME}=`));
+
+  if (!item) return null;
+
+  const value = item.slice(COOKIE_NAME.length + 1);
+
+  try {
+    const packed = Buffer.from(value, "base64url");
+
+    if (packed.length < 29 || packed.length > 12000) {
+      return null;
+    }
+
+    const iv = packed.subarray(0, 12);
+    const tag = packed.subarray(12, 28);
+    const encrypted = packed.subarray(28);
+
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      getEncryptionKey(),
+      iv
+    );
+
+    decipher.setAuthTag(tag);
+
+    const plain = Buffer.concat([
+      decipher.update(encrypted),
+      decipher.final()
+    ]).toString("utf8");
+
+    const session = JSON.parse(plain);
+
+    if (
+      !session ||
+      typeof session !== "object" ||
+      !session.expiresAt ||
+      session.expiresAt < Date.now()
+    ) {
+      return null;
+    }
+
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+function saveSession(res, session) {
+  setSessionCookie(res, {
+    ...session,
+    expiresAt: Date.now() + COOKIE_MAX_AGE * 1000
+  });
+}
+
+function requireSession(session) {
+  if (!session?.gtk || !session?.token) {
+    throw new Error(
+      "La session ÉcoleDirecte est absente ou expirée. Reconnecte-toi."
+    );
+  }
+}
+
+/* =========================================
+   COOKIES ÉCOLEDIRECTE
+========================================= */
 
 function getCookieHeaders(headers) {
   if (typeof headers.getSetCookie === "function") {
@@ -25,7 +161,6 @@ function getCookieHeaders(headers) {
   }
 
   const value = headers.get("set-cookie");
-
   return value ? [value] : [];
 }
 
@@ -44,13 +179,11 @@ function extractGtk(cookieHeader) {
   return match ? match[1] : "";
 }
 
-/* =========================
+/* =========================================
    REQUÊTES ÉCOLEDIRECTE
-========================= */
+========================================= */
 
 async function postEd(path, data, session = {}) {
-  const url = `${API_BASE}${path}`;
-
   const headers = {
     Accept: "application/json, text/plain, */*",
     "Content-Type": "application/x-www-form-urlencoded",
@@ -78,11 +211,12 @@ async function postEd(path, data, session = {}) {
   let response;
 
   try {
-    response = await fetch(url, {
+    response = await fetch(`${API_BASE}${path}`, {
       method: "POST",
       headers,
       body: body.toString(),
-      signal: AbortSignal.timeout(25000)
+      signal: AbortSignal.timeout(25000),
+      cache: "no-store"
     });
   } catch (error) {
     if (error.name === "TimeoutError") {
@@ -104,7 +238,7 @@ async function postEd(path, data, session = {}) {
     json = JSON.parse(responseText);
   } catch {
     throw new Error(
-      "ÉcoleDirecte a renvoyé une réponse qui n'est pas du JSON."
+      "ÉcoleDirecte a renvoyé une réponse illisible."
     );
   }
 
@@ -129,12 +263,13 @@ async function getGtk() {
           "User-Agent": USER_AGENT,
           Accept: "application/json, text/plain, */*"
         },
-        signal: AbortSignal.timeout(20000)
+        signal: AbortSignal.timeout(20000),
+        cache: "no-store"
       }
     );
   } catch {
     throw new Error(
-      "Impossible de contacter ÉcoleDirecte pour initialiser la connexion."
+      "Impossible d'initialiser la connexion à ÉcoleDirecte."
     );
   }
 
@@ -153,15 +288,12 @@ async function getGtk() {
     );
   }
 
-  return {
-    gtk,
-    cookieHeader
-  };
+  return { gtk, cookieHeader };
 }
 
-/* =========================
+/* =========================================
    CONTRÔLE DES RÉSULTATS
-========================= */
+========================================= */
 
 function checkEdResult(result) {
   if (!result || typeof result.code !== "number") {
@@ -173,7 +305,7 @@ function checkEdResult(result) {
   if (result.code !== 200) {
     const messages = {
       250: "ÉcoleDirecte demande une vérification de sécurité.",
-      505: "ÉcoleDirecte a refusé les identifiants.",
+      505: "ÉcoleDirecte a refusé la connexion.",
       517: "La version de l'API n'est pas acceptée.",
       520: "Le jeton de connexion est invalide.",
       521: "La session a expiré.",
@@ -191,14 +323,19 @@ function checkEdResult(result) {
   return result;
 }
 
-/* =========================
+/* =========================================
    CONNEXION
-========================= */
+========================================= */
 
 async function login(username, password) {
-  if (!username || !password) {
+  if (
+    typeof username !== "string" ||
+    typeof password !== "string" ||
+    !username.trim() ||
+    !password
+  ) {
     throw new Error(
-      "Saisis ton identifiant et ton mot de passe."
+      "Identifiant ou mot de passe manquant."
     );
   }
 
@@ -213,7 +350,7 @@ async function login(username, password) {
   const result = await postEd(
     `/login.awp?verbe=post&v=${API_VERSION}`,
     {
-      identifiant: username,
+      identifiant: username.trim(),
       motdepasse: password,
       isReLogin: false,
       uuid: "",
@@ -221,8 +358,6 @@ async function login(username, password) {
     },
     session
   );
-
-  /* Vérification de sécurité */
 
   if (result.code === 250) {
     session.token = result.token || "";
@@ -236,7 +371,7 @@ async function login(username, password) {
     if (qcm.code !== 200 || !qcm.data) {
       throw new Error(
         qcm.message ||
-        "Impossible de récupérer la question de sécurité."
+        "Impossible de récupérer la vérification de sécurité."
       );
     }
 
@@ -267,9 +402,9 @@ async function login(username, password) {
   };
 }
 
-/* =========================
-   VALIDATION DE SÉCURITÉ
-========================= */
+/* =========================================
+   VÉRIFICATION SUPPLÉMENTAIRE
+========================================= */
 
 async function validateChallenge(
   username,
@@ -277,15 +412,15 @@ async function validateChallenge(
   answer,
   session
 ) {
-  if (!username || !password || !answer) {
+  if (
+    !username ||
+    !password ||
+    !answer ||
+    !session?.gtk ||
+    !session?.pendingToken
+  ) {
     throw new Error(
-      "Il manque une information pour la vérification."
-    );
-  }
-
-  if (!session?.gtk || !session?.pendingToken) {
-    throw new Error(
-      "La session de vérification a expiré. Recommence la connexion."
+      "La vérification a expiré ou les informations sont incomplètes. Recommence la connexion."
     );
   }
 
@@ -296,9 +431,7 @@ async function validateChallenge(
 
   const verification = await postEd(
     `/connexion/doubleauth.awp?verbe=post&v=${API_VERSION}`,
-    {
-      choix: answer
-    },
+    { choix: answer },
     challengeSession
   );
 
@@ -309,7 +442,7 @@ async function validateChallenge(
 
   if (!cn || !cv) {
     throw new Error(
-      "La réponse de sécurité n'a pas été validée par ÉcoleDirecte."
+      "La réponse de sécurité n'a pas été validée."
     );
   }
 
@@ -323,10 +456,7 @@ async function validateChallenge(
       sesouvenirdemoi: false,
       fa: [{ cn, cv }]
     },
-    {
-      ...session,
-      token: session.pendingToken
-    }
+    challengeSession
   );
 
   checkEdResult(finalLogin);
@@ -347,9 +477,9 @@ async function validateChallenge(
   };
 }
 
-/* =========================
+/* =========================================
    DONNÉES DU COMPTE
-========================= */
+========================================= */
 
 async function getAccountData(
   action,
@@ -357,15 +487,11 @@ async function getAccountData(
   session,
   date
 ) {
-  if (!session?.token) {
-    throw new Error(
-      "Aucune session active. Reconnecte-toi."
-    );
-  }
+  requireSession(session);
 
   if (!accountId) {
     throw new Error(
-      "Aucun compte ÉcoleDirecte n'a été sélectionné."
+      "Aucun profil ÉcoleDirecte n'est sélectionné."
     );
   }
 
@@ -376,9 +502,7 @@ async function getAccountData(
     path =
       `/eleves/${encodeURIComponent(accountId)}/notes.awp?verbe=get&v=${API_VERSION}`;
 
-    data = {
-      anneeScolaire: ""
-    };
+    data = { anneeScolaire: "" };
   } else if (action === "homeworks") {
     path =
       `/Eleves/${encodeURIComponent(accountId)}/cahierdetexte.awp?verbe=get&v=${API_VERSION}`;
@@ -398,35 +522,30 @@ async function getAccountData(
     };
   } else {
     throw new Error(
-      "Cette fonction n'est pas encore disponible."
+      "Cette fonction n'est pas disponible."
     );
   }
 
-  const result = await postEd(
-    path,
-    data,
-    session
-  );
-
+  const result = await postEd(path, data, session);
   checkEdResult(result);
-
-  const updatedSession = {
-    ...session,
-    token: result.token || session.token
-  };
 
   return {
     data: result.data,
-    session: updatedSession
+    session: {
+      ...session,
+      token: result.token || session.token
+    }
   };
 }
 
-/* =========================
-   POINT D'ENTRÉE API
-========================= */
+/* =========================================
+   POINT D'ENTRÉE
+========================================= */
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
+
     return send(res, 405, {
       ok: false,
       message: "Méthode non autorisée."
@@ -441,16 +560,40 @@ export default async function handler(req, res) {
 
     const action = body.action;
 
+    if (action === "logout") {
+      clearSessionCookie(res);
+
+      return send(res, 200, { ok: true });
+    }
+
     if (action === "login") {
       const result = await login(
         body.username,
         body.password
       );
 
+      saveSession(res, {
+        ...result.session,
+        accountId: null
+      });
+
       return send(res, 200, {
         ok: true,
-        ...result
+        needsChallenge: result.needsChallenge,
+        question: result.question || "",
+        propositions: result.propositions || [],
+        accounts: result.accounts || []
       });
+    }
+
+    const session = readSessionCookie(req);
+
+    if (!session) {
+      clearSessionCookie(res);
+
+      throw new Error(
+        "Session Kolybri absente ou expirée. Reconnecte-toi."
+      );
     }
 
     if (action === "challenge") {
@@ -458,25 +601,35 @@ export default async function handler(req, res) {
         body.username,
         body.password,
         body.answer,
-        body.session
+        session
       );
+
+      saveSession(res, {
+        ...result.session,
+        accountId: null
+      });
 
       return send(res, 200, {
         ok: true,
-        ...result
+        accounts: result.accounts
       });
     }
 
     if (action === "select") {
-      if (!body.session?.token || !body.accountId) {
+      requireSession(session);
+
+      if (!body.accountId) {
         throw new Error(
-          "Session ou compte manquant."
+          "Aucun profil n'a été sélectionné."
         );
       }
 
-      return send(res, 200, {
-        ok: true
+      saveSession(res, {
+        ...session,
+        accountId: String(body.accountId)
       });
+
+      return send(res, 200, { ok: true });
     }
 
     if (
@@ -484,22 +637,29 @@ export default async function handler(req, res) {
       action === "homeworks" ||
       action === "timetable"
     ) {
+      const accountId = session.accountId;
+
+      if (!accountId) {
+        throw new Error(
+          "Sélectionne d'abord ton profil ÉcoleDirecte."
+        );
+      }
+
       const result = await getAccountData(
         action,
-        body.accountId,
-        body.session,
+        accountId,
+        session,
         body.date
       );
 
+      saveSession(res, {
+        ...result.session,
+        accountId
+      });
+
       return send(res, 200, {
         ok: true,
-        ...result
-      });
-    }
-
-    if (action === "logout") {
-      return send(res, 200, {
-        ok: true
+        data: result.data
       });
     }
 
@@ -510,7 +670,8 @@ export default async function handler(req, res) {
   } catch (error) {
     return send(res, 400, {
       ok: false,
-      message: error.message || "Erreur serveur."
+      message:
+        error.message || "Une erreur serveur est survenue."
     });
   }
 }

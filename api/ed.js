@@ -1,571 +1,691 @@
+const $ = id => document.getElementById(id);
 
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  randomBytes
-} from "node:crypto";
+let currentAccounts = [];
+let currentAccount = null;
+let currentGrades = null;
+let currentHomeworks = null;
+let currentTimetable = null;
+let pendingUsername = "";
 
-const API_BASE = "https://api.ecoledirecte.com/v3";
-const API_VERSION = "4.104.6";
+const pages = {
+  home: "Accueil",
+  grades: "Notes",
+  homeworks: "Devoirs",
+  timetable: "Emploi du temps",
+  messages: "Messagerie",
+  settings: "Paramètres"
+};
 
-const COOKIE_NAME = "kolybri_session";
-const COOKIE_MAX_AGE = 60 * 60 * 4;
-
-const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0";
-
-/* =========================================
-   SESSION KOLYBRI
-========================================= */
-
-function encryptionKey() {
-  const secret = process.env.KOLYBRI_SESSION_SECRET;
-
-  if (!secret || secret.length < 32) {
-    throw new Error("Configuration de session manquante.");
-  }
-
-  return createHash("sha256").update(secret).digest();
-}
-
-function send(res, status, data) {
-  res.statusCode = status;
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "no-store, private");
-  res.end(JSON.stringify(data));
-}
-
-function saveSession(res, session) {
-  const iv = randomBytes(12);
-
-  const cipher = createCipheriv(
-    "aes-256-gcm",
-    encryptionKey(),
-    iv
-  );
-
-  const encrypted = Buffer.concat([
-    cipher.update(
-      JSON.stringify({
-        ...session,
-        expiresAt: Date.now() + COOKIE_MAX_AGE * 1000
-      }),
-      "utf8"
-    ),
-    cipher.final()
-  ]);
-
-  const packed = Buffer.concat([
-    iv,
-    cipher.getAuthTag(),
-    encrypted
-  ]).toString("base64url");
-
-  res.setHeader(
-    "Set-Cookie",
-    `${COOKIE_NAME}=${packed}; Path=/api/ed; HttpOnly; Secure; SameSite=Lax; Max-Age=${COOKIE_MAX_AGE}`
-  );
-}
-
-function clearSession(res) {
-  res.setHeader(
-    "Set-Cookie",
-    `${COOKIE_NAME}=; Path=/api/ed; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
-  );
-}
-
-function readSession(req) {
-  const cookie = (req.headers.cookie || "")
-    .split(";")
-    .map(x => x.trim())
-    .find(x => x.startsWith(`${COOKIE_NAME}=`));
-
-  if (!cookie) return null;
+async function api(action, payload = {}) {
+  let response;
 
   try {
-    const packed = Buffer.from(
-      cookie.slice(COOKIE_NAME.length + 1),
-      "base64url"
-    );
-
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      encryptionKey(),
-      packed.subarray(0, 12)
-    );
-
-    decipher.setAuthTag(packed.subarray(12, 28));
-
-    const plain = Buffer.concat([
-      decipher.update(packed.subarray(28)),
-      decipher.final()
-    ]).toString("utf8");
-
-    const session = JSON.parse(plain);
-
-    if (!session.expiresAt || session.expiresAt < Date.now()) {
-      return null;
-    }
-
-    return session;
-  } catch {
-    return null;
-  }
-}
-
-/* =========================================
-   ÉCOLEDIRECTE : GTK
-========================================= */
-
-function getSetCookies(headers) {
-  if (typeof headers.getSetCookie === "function") {
-    return headers.getSetCookie();
-  }
-
-  const value = headers.get("set-cookie");
-  return value ? [value] : [];
-}
-
-function extractCookie(headers) {
-  return getSetCookies(headers)
-    .map(value => value.split(";")[0])
-    .filter(Boolean)
-    .join("; ");
-}
-
-function extractGtk(cookieHeader) {
-  const match = cookieHeader.match(/(?:^|;\s*)GTK=([^;]+)/i);
-  return match ? match[1] : "";
-}
-
-async function generateGtk() {
-  const response = await fetch(
-    `${API_BASE}/login.awp?gtk=1&v=${API_VERSION}`,
-    {
-      method: "GET",
+    response = await fetch("/api/ed", {
+      method: "POST",
       headers: {
-        "User-Agent": USER_AGENT,
-        Accept: "application/json, text/plain, */*"
+        "Content-Type": "application/json",
+        "Accept": "application/json"
       },
+      credentials: "same-origin",
       cache: "no-store",
-      signal: AbortSignal.timeout(20000)
+      body: JSON.stringify({ action, ...payload }),
+      signal: AbortSignal.timeout(30000)
+    });
+  } catch (error) {
+    if (error.name === "TimeoutError" || error.name === "AbortError") {
+      throw new Error("La connexion prend trop de temps. Réessaie.");
     }
-  );
-
-  if (!response.ok) {
-    throw new Error("Impossible d'initialiser la connexion ÉcoleDirecte.");
+    throw new Error("Impossible de joindre le serveur Kolybri. Vérifie ta connexion Internet.");
   }
-
-  const cookieHeader = extractCookie(response.headers);
-  const gtk = extractGtk(cookieHeader);
-
-  if (!gtk) {
-    throw new Error("Le cookie GTK n'a pas été reçu.");
-  }
-
-  return {
-    gtk,
-    cookieHeader
-  };
-}
-
-/* =========================================
-   REQUÊTES API
-========================================= */
-
-async function postEd(path, data = {}, session = {}, extraHeaders = {}) {
-  const headers = {
-    Accept: "application/json, text/plain, */*",
-    "Content-Type": "application/x-www-form-urlencoded",
-    "User-Agent": USER_AGENT,
-    Origin: "https://www.ecoledirecte.com",
-    Referer: "https://www.ecoledirecte.com/",
-    ...extraHeaders
-  };
-
-  if (session.gtk) {
-    headers["X-GTK"] = session.gtk;
-  }
-
-  if (session.cookieHeader) {
-    headers.Cookie = session.cookieHeader;
-  }
-
-  if (session.token && !headers["X-Token"]) {
-    headers["X-Token"] = session.token;
-  }
-
-  const body =
-    "data=" + encodeURIComponent(JSON.stringify(data));
-
-  const response = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
-    headers,
-    body,
-    cache: "no-store",
-    signal: AbortSignal.timeout(25000)
-  });
-
-  const text = await response.text();
 
   let result;
 
   try {
-    result = JSON.parse(text);
+    result = await response.json();
   } catch {
-    throw new Error("Réponse ÉcoleDirecte illisible.");
+    throw new Error("Le serveur Kolybri a renvoyé une réponse illisible.");
   }
 
-  if (!response.ok) {
-    throw new Error(`Erreur HTTP ÉcoleDirecte : ${response.status}`);
-  }
-
-  return result;
-}
-
-function checkResult(result) {
-  if (!result || typeof result.code !== "number") {
-    throw new Error("Réponse ÉcoleDirecte incomplète.");
-  }
-
-  if (result.code !== 200) {
-    const messages = {
-      250: "Une vérification de sécurité est nécessaire.",
-      505: "Identifiant et/ou mot de passe invalide.",
-      517: "Version de l'API refusée.",
-      520: "Jeton invalide. Une nouvelle connexion est nécessaire.",
-      521: "Session expirée.",
-      525: "Jeton expiré.",
-      535: "Service indisponible pour cet établissement."
-    };
-
-    throw new Error(
-      messages[result.code] ||
-      result.message ||
-      `Erreur ÉcoleDirecte (${result.code}).`
-    );
+  if (!response.ok || result.ok === false) {
+    throw new Error(result.message || `Erreur du serveur (${response.status}).`);
   }
 
   return result;
 }
 
-/* =========================================
-   CONNEXION
-========================================= */
+function setStatus(element, message, type = "") {
+  if (!element) return;
+  element.textContent = message || "";
+  element.className = "status-message" + (type ? ` ${type}` : "");
+}
 
-async function login(username, password) {
+function showAuthPanel(name) {
+  ["loginPanel", "challengePanel", "accountPanel"].forEach(id => {
+    const panel = $(id);
+    if (panel) panel.hidden = id !== name;
+  });
+  setStatus($("authStatus"), "");
+}
+
+function showError(message) {
+  setStatus($("authStatus"), message, "error");
+}
+
+function decodeBase64(value) {
+  try {
+    const bytes = Uint8Array.from(atob(value), character => character.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return value || "";
+  }
+}
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, character => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
+  })[character]);
+}
+
+function formatDate(value) {
+  if (!value) return "Date non précisée";
+
+  const date = new Date(`${String(value).slice(0, 10)}T12:00:00`);
+
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleDateString("fr-FR", {
+        day: "numeric",
+        month: "long",
+        year: "numeric"
+      });
+}
+
+function accountName(account) {
+  return [account?.prenom, account?.nom].filter(Boolean).join(" ")
+    || account?.identifiant
+    || "Mon compte";
+}
+
+function responseData(result) {
+  return result?.data ?? {};
+}
+
+/* PROFILS */
+
+function showAccountPicker(accounts) {
+  currentAccounts = Array.isArray(accounts) ? accounts : [];
+
+  const select = $("accountSelect");
+  select.innerHTML = "";
+
+  currentAccounts.forEach((account, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent =
+      `${accountName(account)} — ${account.nomEtablissement || "ÉcoleDirecte"}`;
+    select.appendChild(option);
+  });
+
+  if (!currentAccounts.length) {
+    showError("Aucun profil n'a été renvoyé par ÉcoleDirecte.");
+    return;
+  }
+
+  showAuthPanel("accountPanel");
+}
+
+/* OUVERTURE DE L'APPLICATION */
+
+function openApp(account) {
+  if (!account) return;
+
+  currentAccount = account;
+
+  const name = accountName(account);
+  const initial = name.charAt(0).toUpperCase() || "K";
+
+  $("profileName").textContent = name;
+  $("profileClass").textContent =
+    account.profile?.classe?.libelle ||
+    account.nomEtablissement ||
+    "ÉcoleDirecte";
+
+  $("welcomeName").textContent = account.prenom || name;
+  $("avatar").textContent = initial;
+  $("miniAvatar").textContent = initial;
+
+  $("settingsAccount").textContent =
+    `${name} · ${account.nomEtablissement || "ÉcoleDirecte"}`;
+
+  $("authView").hidden = true;
+  $("appView").hidden = false;
+
+  $("todayDate").textContent = new Date().toLocaleDateString("fr-FR", {
+    weekday: "long",
+    day: "numeric",
+    month: "long"
+  });
+
+  $("timetableDate").value = new Date().toISOString().slice(0, 10);
+
+  loadDashboard();
+}
+
+/* CONNEXION */
+
+$("loginForm").addEventListener("submit", async event => {
+  event.preventDefault();
+
+  const username = $("username").value.trim();
+  const password = $("password").value;
+  const rememberMe = $("rememberMe").checked;
+
   if (!username || !password) {
-    throw new Error("Identifiant ou mot de passe manquant.");
+    showError("Saisis ton identifiant et ton mot de passe.");
+    return;
   }
 
-  const gtkData = await generateGtk();
+  pendingUsername = username;
 
-  const session = {
-    gtk: gtkData.gtk,
-    cookieHeader: gtkData.cookieHeader,
-    token: ""
-  };
+  const button = $("loginForm").querySelector('button[type="submit"]');
+  button.disabled = true;
+  button.textContent = "Connexion…";
 
-  const result = await postEd(
-    `/login.awp?verbe=post&v=${API_VERSION}`,
-    {
-      identifiant: username.trim(),
-      motdepasse: password,
-      isReLogin: false,
-      uuid: "",
-      fa: []
-    },
-    session
-  );
-
-  if (result.code === 250) {
-    if (!result.token) {
-      throw new Error("Jeton de vérification absent.");
-    }
-
-    session.token = result.token;
-
-    const qcm = await postEd(
-      `/connexion/doubleauth.awp?verbe=get&v=${API_VERSION}`,
-      {},
-      session,
-      {
-        "2FA-Token": result.token
-      }
-    );
-
-    checkResult(qcm);
-
-    return {
-      needsChallenge: true,
-      question: qcm.data?.question || "",
-      propositions: qcm.data?.propositions || [],
-      session
-    };
-  }
-
-  checkResult(result);
-
-  if (!result.token || !result.data?.accounts) {
-    throw new Error("Aucun profil n'a été renvoyé par ÉcoleDirecte.");
-  }
-
-  session.token = result.token;
-
-  return {
-    needsChallenge: false,
-    accounts: result.data.accounts,
-    session
-  };
-}
-
-/* =========================================
-   DOUBLE AUTHENTIFICATION
-========================================= */
-
-async function validateChallenge(
-  username,
-  password,
-  answer,
-  session
-) {
-  if (!username || !password || !answer || !session?.token) {
-    throw new Error("Vérification incomplète. Recommence la connexion.");
-  }
-
-  const verification = await postEd(
-    `/connexion/doubleauth.awp?verbe=post&v=${API_VERSION}`,
-    {
-      choix: answer
-    },
-    session,
-    {
-      "2FA-Token": session.token
-    }
-  );
-
-  checkResult(verification);
-
-  const cn = verification.data?.cn;
-  const cv = verification.data?.cv;
-
-  if (!cn || !cv) {
-    throw new Error("La réponse de sécurité n'a pas été validée.");
-  }
-
-  // Kolybri régénère le GTK avant la connexion finale.
-  const gtkData = await generateGtk();
-
-  const finalSession = {
-    gtk: gtkData.gtk,
-    cookieHeader: gtkData.cookieHeader,
-    token: session.token
-  };
-
-  const finalLogin = await postEd(
-    `/login.awp?verbe=post&v=${API_VERSION}`,
-    {
-      identifiant: username.trim(),
-      motdepasse: password,
-      isReLogin: false,
-      uuid: "",
-      fa: [{ cn, cv }]
-    },
-    finalSession,
-    {
-      "2FA-Token": session.token
-    }
-  );
-
-  checkResult(finalLogin);
-
-  if (!finalLogin.token || !finalLogin.data?.accounts) {
-    throw new Error("La connexion après vérification a échoué.");
-  }
-
-  return {
-    accounts: finalLogin.data.accounts,
-    session: {
-      ...finalSession,
-      token: finalLogin.token
-    }
-  };
-}
-
-/* =========================================
-   DONNÉES SCOLAIRES
-========================================= */
-
-async function getAccountData(action, accountId, session, date) {
-  if (!session?.token || !accountId) {
-    throw new Error("Session ou profil ÉcoleDirecte absent.");
-  }
-
-  let path;
-  let data = {};
-
-  if (action === "grades") {
-    path =
-      `/eleves/${encodeURIComponent(accountId)}/notes.awp?verbe=get&v=${API_VERSION}`;
-
-    data = { anneeScolaire: "" };
-  } else if (action === "homeworks") {
-    path =
-      `/Eleves/${encodeURIComponent(accountId)}/cahierdetexte.awp?verbe=get&v=${API_VERSION}`;
-  } else if (action === "timetable") {
-    const selectedDate =
-      /^\d{4}-\d{2}-\d{2}$/.test(date || "")
-        ? date
-        : new Date().toISOString().slice(0, 10);
-
-    path =
-      `/E/${encodeURIComponent(accountId)}/emploidutemps.awp?verbe=get&v=${API_VERSION}`;
-
-    data = {
-      dateDebut: selectedDate,
-      dateFin: selectedDate,
-      avecTrous: false
-    };
-  } else {
-    throw new Error("Fonction non disponible.");
-  }
-
-  const result = checkResult(
-    await postEd(path, data, session)
-  );
-
-  return {
-    data: result.data,
-    session: {
-      ...session,
-      token: result.token || session.token
-    }
-  };
-}
-
-/* =========================================
-   POINT D'ENTRÉE VERCEL
-========================================= */
-
-export default async function handler(req, res) {
-  if (req.method !== "POST") {
-    res.setHeader("Allow", "POST");
-    return send(res, 405, {
-      ok: false,
-      message: "Méthode non autorisée."
-    });
-  }
+  setStatus($("authStatus"), "Connexion à ÉcoleDirecte…");
 
   try {
-    const body =
-      req.body && typeof req.body === "object"
-        ? req.body
-        : {};
-
-    if (body.action === "logout") {
-      clearSession(res);
-      return send(res, 200, { ok: true });
-    }
-
-    if (body.action === "login") {
-      const result = await login(
-        body.username,
-        body.password
-      );
-
-      saveSession(res, {
-        ...result.session,
-        accountId: null
-      });
-
-      return send(res, 200, {
-        ok: true,
-        needsChallenge: result.needsChallenge,
-        question: result.question || "",
-        propositions: result.propositions || [],
-        accounts: result.accounts || []
-      });
-    }
-
-    const session = readSession(req);
-
-    if (!session) {
-      clearSession(res);
-      throw new Error("Session absente ou expirée. Reconnecte-toi.");
-    }
-
-    if (body.action === "challenge") {
-      const result = await validateChallenge(
-        body.username,
-        body.password,
-        body.answer,
-        session
-      );
-
-      saveSession(res, {
-        ...result.session,
-        accountId: null
-      });
-
-      return send(res, 200, {
-        ok: true,
-        accounts: result.accounts
-      });
-    }
-
-    if (body.action === "select") {
-      if (!body.accountId) {
-        throw new Error("Aucun profil sélectionné.");
-      }
-
-      saveSession(res, {
-        ...session,
-        accountId: String(body.accountId)
-      });
-
-      return send(res, 200, { ok: true });
-    }
-
-    if (
-      ["grades", "homeworks", "timetable"].includes(body.action)
-    ) {
-      if (!session.accountId) {
-        throw new Error("Sélectionne d'abord ton profil.");
-      }
-
-      const result = await getAccountData(
-        body.action,
-        session.accountId,
-        session,
-        body.date
-      );
-
-      saveSession(res, {
-        ...result.session,
-        accountId: session.accountId
-      });
-
-      return send(res, 200, {
-        ok: true,
-        data: result.data
-      });
-    }
-
-    return send(res, 400, {
-      ok: false,
-      message: "Action inconnue."
+    const result = await api("login", {
+      username,
+      password,
+      rememberMe
     });
+
+    $("password").value = "";
+
+    if (result.needsChallenge) {
+      $("securityQuestion").textContent = decodeBase64(result.question);
+
+      const select = $("securityAnswer");
+      select.innerHTML = '<option value="">Choisissez une réponse</option>';
+
+      (result.propositions || []).forEach(encoded => {
+        const option = document.createElement("option");
+        option.value = encoded;
+        option.textContent = decodeBase64(encoded);
+        select.appendChild(option);
+      });
+
+      $("challengePassword").value = "";
+      showAuthPanel("challengePanel");
+
+      setStatus(
+        $("authStatus"),
+        "Vérification supplémentaire demandée.",
+        "success"
+      );
+    } else {
+      showAccountPicker(result.accounts);
+      setStatus(
+        $("authStatus"),
+        "Connexion réussie. Choisis ton profil.",
+        "success"
+      );
+    }
   } catch (error) {
-    const message =
-      error?.message || "Erreur interne du serveur.";
+    showError(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Se connecter";
+  }
+});
 
-    const status =
-      /Configuration de session/.test(message) ? 500 : 400;
+/* VÉRIFICATION DE SÉCURITÉ */
 
-    return send(res, status, {
-      ok: false,
-      message
+$("challengeForm").addEventListener("submit", async event => {
+  event.preventDefault();
+
+  const answer = $("securityAnswer").value;
+  const password = $("challengePassword").value;
+
+  if (!answer || !password) {
+    showError("Complète la réponse et le mot de passe.");
+    return;
+  }
+
+  const button = $("challengeForm").querySelector('button[type="submit"]');
+  button.disabled = true;
+  button.textContent = "Vérification…";
+
+  try {
+    const result = await api("challenge", {
+      username: pendingUsername,
+      password,
+      answer
     });
+
+    $("challengePassword").value = "";
+    showAccountPicker(result.accounts);
+
+    setStatus(
+      $("authStatus"),
+      "Vérification réussie. Choisis ton profil.",
+      "success"
+    );
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Valider la vérification";
+  }
+});
+
+/* RETOUR À LA CONNEXION */
+
+$("backToLogin").addEventListener("click", async () => {
+  try {
+    await api("logout");
+  } catch {}
+
+  pendingUsername = "";
+  $("challengePassword").value = "";
+  $("securityAnswer").value = "";
+
+  showAuthPanel("loginPanel");
+});
+
+/* SÉLECTION DU PROFIL */
+
+$("accountForm").addEventListener("submit", async event => {
+  event.preventDefault();
+
+  const index = Number($("accountSelect").value);
+  const account = currentAccounts[index];
+
+  if (!account) {
+    showError("Sélectionne un profil valide.");
+    return;
+  }
+
+  const button = $("accountForm").querySelector("button");
+  button.disabled = true;
+  button.textContent = "Ouverture…";
+
+  try {
+    await api("select", { accountId: account.id });
+    openApp(account);
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Ouvrir mon espace";
+  }
+});
+
+/* RESTAURATION AUTOMATIQUE APRÈS ACTUALISATION */
+
+async function restoreSession() {
+  try {
+    const result = await api("restore");
+
+    if (result.authenticated && result.account) {
+      $("rememberMe").checked = Boolean(result.rememberMe);
+      openApp(result.account);
+      return;
+    }
+  } catch {
+    // Une session absente ou expirée renvoie simplement à la connexion.
+  }
+
+  $("appView").hidden = true;
+  $("authView").hidden = false;
+  showAuthPanel("loginPanel");
+}
+
+/* NAVIGATION */
+
+function showPage(name) {
+  if (!pages[name]) return;
+
+  document.querySelectorAll(".page").forEach(page => {
+    page.classList.toggle("active", page.id === `page-${name}`);
+  });
+
+  document.querySelectorAll("[data-page]").forEach(button => {
+    button.classList.toggle("active", button.dataset.page === name);
+  });
+
+  $("pageName").textContent = pages[name];
+  document.title = `${pages[name]} — Kolybri Web`;
+
+  closeMenu();
+
+  if (name === "grades" && !currentGrades) loadGrades();
+  if (name === "homeworks" && !currentHomeworks) loadHomeworks();
+  if (name === "timetable" && !currentTimetable) loadTimetable();
+}
+
+document.querySelectorAll("[data-page]").forEach(button => {
+  button.addEventListener("click", () => showPage(button.dataset.page));
+});
+
+document.querySelectorAll("[data-goto]").forEach(button => {
+  button.addEventListener("click", () => showPage(button.dataset.goto));
+});
+
+/* TABLEAU DE BORD */
+
+async function loadDashboard() {
+  await Promise.all([
+    loadGrades(),
+    loadHomeworks(),
+    loadTimetable()
+  ]);
+  updateDashboard();
+}
+
+/* NOTES */
+
+function validAverage(value) {
+  if (value === undefined || value === null || value === "") return null;
+
+  const number = Number(String(value).replace(",", "."));
+
+  return Number.isFinite(number) && number >= 0 && number <= 20
+    ? number
+    : null;
+}
+
+function selectedPeriod() {
+  const periods = currentGrades?.periodes || [];
+  const selectedValue = $("periodSelect").value;
+
+  return periods.find(period =>
+    String(period.idPeriode || period.codePeriode) === selectedValue
+  ) || periods[0] || null;
+}
+
+async function loadGrades() {
+  $("gradesTable").innerHTML = '<tr><td colspan="4">Chargement…</td></tr>';
+
+  try {
+    const result = await api("grades");
+    currentGrades = responseData(result);
+    renderGrades();
+    updateDashboard();
+  } catch (error) {
+    $("gradesTable").innerHTML =
+      `<tr><td colspan="4">${escapeHTML(error.message)}</td></tr>`;
+    $("homeGradeList").textContent = error.message;
+    $("homeAverage").textContent = "—";
   }
 }
+
+function renderGrades() {
+  const data = currentGrades || {};
+  const periods = data.periodes || [];
+  const select = $("periodSelect");
+  const previous = select.value;
+
+  select.innerHTML = "";
+
+  periods.forEach(period => {
+    const option = document.createElement("option");
+    option.value = String(period.idPeriode || period.codePeriode || "");
+    option.textContent = period.periode || option.value || "Période";
+    select.appendChild(option);
+  });
+
+  if (previous && [...select.options].some(option => option.value === previous)) {
+    select.value = previous;
+  }
+
+  const selected = selectedPeriod();
+  const average = validAverage(selected?.ensembleMatieres?.moyenneGenerale);
+
+  $("generalAverage").textContent =
+    average === null ? "—" : `${average.toLocaleString("fr-FR")}/20`;
+
+  $("averageCircle").textContent =
+    average === null ? "—" : `${Math.round(average * 5)}%`;
+
+  $("averageCaption").textContent =
+    selected?.periode || "Moyenne non communiquée";
+
+  const selectedCode = selected?.codePeriode || selected?.idPeriode;
+
+  const notes = (data.notes || []).filter(note =>
+    !selected || String(note.codePeriode) === String(selectedCode)
+  );
+
+  $("gradesTable").innerHTML = notes.length
+    ? notes.map(note => `
+        <tr>
+          <td>${escapeHTML(note.libelleMatiere || note.codeMatiere || "Matière")}</td>
+          <td>${escapeHTML(note.devoir || note.typeDevoir || "Évaluation")}</td>
+          <td>${escapeHTML(formatDate(note.date))}</td>
+          <td class="mark">${escapeHTML(note.valeur ?? "—")}/${escapeHTML(note.noteSur ?? "20")}</td>
+        </tr>
+      `).join("")
+    : '<tr><td colspan="4">Aucune note disponible.</td></tr>';
+
+  const subjects = selected?.ensembleMatieres?.disciplines || [];
+
+  $("homeGradeList").innerHTML = subjects.length
+    ? subjects.slice(0, 5).map(item => `
+        <div class="data-row">
+          <span class="data-dot"></span>
+          <div>
+            <b>${escapeHTML(item.discipline)}</b>
+            <small>Moyenne de la matière</small>
+          </div>
+          <span class="data-value">${escapeHTML(item.moyenne ?? "—")}</span>
+        </div>
+      `).join("")
+    : "Aucune moyenne par matière disponible.";
+}
+
+$("periodSelect").addEventListener("change", () => {
+  renderGrades();
+  updateDashboard();
+});
+
+$("refreshGrades").addEventListener("click", loadGrades);
+
+/* DEVOIRS */
+
+function flattenHomeworks(data) {
+  if (Array.isArray(data)) return data;
+
+  const list = [];
+
+  Object.entries(data || {}).forEach(([date, items]) => {
+    if (Array.isArray(items)) {
+      items.forEach(item => list.push({ ...item, dateDevoir: date }));
+    }
+  });
+
+  return list;
+}
+
+async function loadHomeworks() {
+  $("homeworkList").textContent = "Chargement…";
+
+  try {
+    const result = await api("homeworks");
+    currentHomeworks = responseData(result);
+    renderHomeworks();
+    updateDashboard();
+  } catch (error) {
+    $("homeworkList").textContent = error.message;
+    $("homeHomeworkList").textContent = error.message;
+  }
+}
+
+function renderHomeworks() {
+  const list = flattenHomeworks(currentHomeworks);
+
+  const makeRow = item => `
+    <div class="data-row">
+      <span class="data-dot"></span>
+      <div>
+        <b>${escapeHTML(item.matiere || item.codeMatiere || "Devoir")}</b>
+        <small>${escapeHTML(formatDate(item.dateDevoir || item.donneLe))}</small>
+      </div>
+      <span class="data-value">${item.effectue ? "Effectué" : "À faire"}</span>
+    </div>
+  `;
+
+  $("homeworkList").innerHTML = list.length
+    ? list.map(makeRow).join("")
+    : "Aucun devoir communiqué.";
+
+  $("homeHomeworkList").innerHTML = list.length
+    ? list.slice(0, 4).map(makeRow).join("")
+    : "Aucun devoir communiqué.";
+}
+
+$("refreshHomeworks").addEventListener("click", loadHomeworks);
+
+/* EMPLOI DU TEMPS */
+
+async function loadTimetable() {
+  const date = $("timetableDate").value || new Date().toISOString().slice(0, 10);
+  $("timetableList").textContent = "Chargement…";
+
+  try {
+    const result = await api("timetable", { date });
+    currentTimetable = responseData(result);
+    renderTimetable();
+    updateDashboard();
+  } catch (error) {
+    $("timetableList").textContent = error.message;
+  }
+}
+
+function renderTimetable() {
+  const items = Array.isArray(currentTimetable) ? currentTimetable : [];
+
+  const sorted = [...items].sort((a, b) =>
+    String(a.start_date || "").localeCompare(String(b.start_date || ""))
+  );
+
+  $("timetableList").innerHTML = sorted.length
+    ? sorted.map(item => {
+        const start = String(item.start_date || "").slice(11, 16);
+        const end = String(item.end_date || "").slice(11, 16);
+
+        return `
+          <div class="schedule-row">
+            <time>${escapeHTML(start || "—")}</time>
+            <div class="lesson">
+              <b>${escapeHTML(item.matiere || item.text || "Cours")}</b>
+              <small>${escapeHTML([
+                end ? `Fin ${end}` : "",
+                item.salle || "",
+                item.prof || ""
+              ].filter(Boolean).join(" · "))}</small>
+            </div>
+          </div>
+        `;
+      }).join("")
+    : "Aucun cours communiqué pour cette date.";
+}
+
+$("refreshTimetable").addEventListener("click", loadTimetable);
+
+/* MISE À JOUR DES INDICATEURS */
+
+function updateDashboard() {
+  const period = selectedPeriod();
+  const average = validAverage(period?.ensembleMatieres?.moyenneGenerale);
+
+  $("homeAverage").textContent =
+    average === null ? "—" : `${average.toLocaleString("fr-FR")}/20`;
+
+  const homeworkList = flattenHomeworks(currentHomeworks);
+
+  $("homeworkCount").textContent = currentHomeworks
+    ? homeworkList.filter(item => !item.effectue).length
+    : "—";
+
+  const courses = Array.isArray(currentTimetable) ? currentTimetable : [];
+
+  $("courseCount").textContent = currentTimetable
+    ? courses.length
+    : "—";
+}
+
+/* THÈME */
+
+function toggleTheme() {
+  document.body.classList.toggle("dark");
+
+  const symbol = document.body.classList.contains("dark") ? "☀" : "☾";
+
+  $("themeButton").textContent = symbol;
+  $("themeButton2").textContent = symbol;
+}
+
+$("themeButton").addEventListener("click", toggleTheme);
+$("themeButton2").addEventListener("click", toggleTheme);
+
+/* DÉCONNEXION */
+
+async function logout() {
+  try {
+    await api("logout");
+  } catch {}
+
+  currentAccounts = [];
+  currentAccount = null;
+  currentGrades = null;
+  currentHomeworks = null;
+  currentTimetable = null;
+  pendingUsername = "";
+
+  $("appView").hidden = true;
+  $("authView").hidden = false;
+
+  $("password").value = "";
+  $("challengePassword").value = "";
+  $("username").value = "";
+  $("securityAnswer").value = "";
+  $("rememberMe").checked = false;
+
+  showAuthPanel("loginPanel");
+
+  setStatus($("authStatus"), "Vous êtes déconnecté.", "success");
+}
+
+$("logoutButton").addEventListener("click", logout);
+$("settingsLogout").addEventListener("click", logout);
+
+/* MENU LATÉRAL */
+
+const sidebar = $("sidebar");
+const overlay = $("overlay");
+
+function openMenu() {
+  sidebar.classList.add("open");
+  overlay.classList.add("show");
+}
+
+function closeMenu() {
+  sidebar.classList.remove("open");
+  overlay.classList.remove("show");
+}
+
+$("menuButton").addEventListener("click", openMenu);
+overlay.addEventListener("click", closeMenu);
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") closeMenu();
+});
+
+/* DÉMARRAGE */
+
+restoreSession();  

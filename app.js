@@ -1,3 +1,4 @@
+
 const $ = id => document.getElementById(id);
 
 let apiSession = null;
@@ -17,43 +18,78 @@ const pages = {
   settings: "Paramètres"
 };
 
+/* =========================
+   COMMUNICATION AVEC L'API
+========================= */
+
 async function api(action, payload = {}) {
-  const response = await fetch("/api/ed", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "same-origin",
-    body: JSON.stringify({
-      action,
-      ...payload,
-      session: payload.session || apiSession,
-      accountId: payload.accountId || currentAccount?.id
-    })
-  });
+  let response;
+
+  try {
+    response = await fetch("/api/ed", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+      },
+      credentials: "same-origin",
+      cache: "no-store",
+      body: JSON.stringify({
+        action,
+        ...payload,
+        session: payload.session ?? apiSession,
+        accountId: payload.accountId ?? currentAccount?.id
+      }),
+      signal: AbortSignal.timeout(30000)
+    });
+  } catch (error) {
+    if (error.name === "TimeoutError") {
+      throw new Error("La connexion prend trop de temps. Réessaie.");
+    }
+
+    throw new Error(
+      "Impossible de joindre le serveur Kolybri. Vérifie ta connexion Internet."
+    );
+  }
 
   let result;
+
   try {
     result = await response.json();
   } catch {
-    throw new Error("Réponse serveur illisible.");
+    throw new Error("Le serveur Kolybri a renvoyé une réponse illisible.");
   }
 
   if (!response.ok || result.ok === false) {
-    throw new Error(result.message || "Une erreur est survenue.");
+    throw new Error(
+      result.message || `Erreur du serveur (${response.status}).`
+    );
   }
 
-  if (result.session) apiSession = result.session;
+  if (result.session) {
+    apiSession = result.session;
+  }
+
   return result;
 }
 
+/* =========================
+   OUTILS D'AFFICHAGE
+========================= */
+
 function setStatus(element, message, type = "") {
+  if (!element) return;
+
   element.textContent = message || "";
   element.className = "status-message" + (type ? ` ${type}` : "");
 }
 
 function showAuthPanel(name) {
   ["loginPanel", "challengePanel", "accountPanel"].forEach(id => {
-    $(id).hidden = id !== name;
+    const panel = $(id);
+    if (panel) panel.hidden = id !== name;
   });
+
   setStatus($("authStatus"), "");
 }
 
@@ -72,33 +108,55 @@ function decodeBase64(value) {
 
 function escapeHTML(value) {
   return String(value ?? "").replace(/[&<>"']/g, c => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
   })[c]);
 }
 
 function formatDate(value) {
   if (!value) return "Date non précisée";
+
   const date = new Date(`${String(value).slice(0, 10)}T12:00:00`);
+
   return Number.isNaN(date.getTime())
     ? String(value)
-    : date.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
+    : date.toLocaleDateString("fr-FR", {
+        day: "numeric",
+        month: "long",
+        year: "numeric"
+      });
 }
 
 function accountName(account) {
   return [account?.prenom, account?.nom].filter(Boolean).join(" ") ||
-    account?.identifiant || "Mon compte";
+    account?.identifiant ||
+    "Mon compte";
 }
 
+function responseData(result) {
+  return result?.data ?? {};
+}
+
+/* =========================
+   CONNEXION
+========================= */
+
 function showAccountPicker(accounts) {
-  currentAccounts = accounts || [];
+  currentAccounts = Array.isArray(accounts) ? accounts : [];
+
   const select = $("accountSelect");
   select.innerHTML = "";
 
   currentAccounts.forEach((account, index) => {
     const option = document.createElement("option");
+
     option.value = String(index);
     option.textContent =
       `${accountName(account)} — ${account.nomEtablissement || "ÉcoleDirecte"}`;
+
     select.appendChild(option);
   });
 
@@ -112,15 +170,21 @@ function showAccountPicker(accounts) {
 
 function openApp(account) {
   currentAccount = account;
+
   const name = accountName(account);
   const initial = name.charAt(0).toUpperCase() || "K";
 
   $("profileName").textContent = name;
+
   $("profileClass").textContent =
-    account.profile?.classe?.libelle || account.nomEtablissement || "ÉcoleDirecte";
+    account.profile?.classe?.libelle ||
+    account.nomEtablissement ||
+    "ÉcoleDirecte";
+
   $("welcomeName").textContent = account.prenom || name;
   $("avatar").textContent = initial;
   $("miniAvatar").textContent = initial;
+
   $("settingsAccount").textContent =
     `${name} · ${account.nomEtablissement || "ÉcoleDirecte"}`;
 
@@ -128,46 +192,82 @@ function openApp(account) {
   $("appView").hidden = false;
 
   $("todayDate").textContent = new Date().toLocaleDateString("fr-FR", {
-    weekday: "long", day: "numeric", month: "long"
+    weekday: "long",
+    day: "numeric",
+    month: "long"
   });
+
   $("timetableDate").value = new Date().toISOString().slice(0, 10);
 
   loadDashboard();
 }
+
+/* Connexion initiale */
 
 $("loginForm").addEventListener("submit", async event => {
   event.preventDefault();
 
   const username = $("username").value.trim();
   const password = $("password").value;
+
+  if (!username || !password) {
+    showError("Saisis ton identifiant et ton mot de passe.");
+    return;
+  }
+
   pendingUsername = username;
+  apiSession = null;
 
   const button = $("loginForm").querySelector("button");
+
   button.disabled = true;
   button.textContent = "Connexion…";
+
   setStatus($("authStatus"), "Connexion à ÉcoleDirecte…");
 
   try {
-    const result = await api("login", { username, password });
+    const result = await api("login", {
+      username,
+      password
+    });
+
+    $("password").value = "";
 
     if (result.needsChallenge) {
-      $("securityQuestion").textContent = decodeBase64(result.question);
+      $("securityQuestion").textContent =
+        decodeBase64(result.question);
+
       const select = $("securityAnswer");
-      select.innerHTML = '<option value="">Choisissez une réponse</option>';
+
+      select.innerHTML =
+        '<option value="">Choisissez une réponse</option>';
 
       (result.propositions || []).forEach(encoded => {
         const option = document.createElement("option");
+
         option.value = encoded;
         option.textContent = decodeBase64(encoded);
+
         select.appendChild(option);
       });
 
       $("challengePassword").value = "";
+
       showAuthPanel("challengePanel");
-      setStatus($("authStatus"), "Vérification supplémentaire demandée.", "success");
+
+      setStatus(
+        $("authStatus"),
+        "Vérification supplémentaire demandée.",
+        "success"
+      );
     } else {
       showAccountPicker(result.accounts);
-      setStatus($("authStatus"), "Connexion réussie. Choisissez votre profil.", "success");
+
+      setStatus(
+        $("authStatus"),
+        "Connexion réussie. Choisis ton profil.",
+        "success"
+      );
     }
   } catch (error) {
     showError(error.message);
@@ -177,6 +277,8 @@ $("loginForm").addEventListener("submit", async event => {
   }
 });
 
+/* Vérification de sécurité */
+
 $("challengeForm").addEventListener("submit", async event => {
   event.preventDefault();
 
@@ -184,11 +286,14 @@ $("challengeForm").addEventListener("submit", async event => {
   const password = $("challengePassword").value;
 
   if (!answer || !password) {
-    showError("Complétez la réponse et le mot de passe.");
+    showError("Complète la réponse et le mot de passe.");
     return;
   }
 
-  const button = $("challengeForm").querySelector('button[type="submit"]');
+  const button = $("challengeForm").querySelector(
+    'button[type="submit"]'
+  );
+
   button.disabled = true;
   button.textContent = "Vérification…";
 
@@ -199,8 +304,15 @@ $("challengeForm").addEventListener("submit", async event => {
       answer
     });
 
+    $("challengePassword").value = "";
+
     showAccountPicker(result.accounts);
-    setStatus($("authStatus"), "Vérification réussie. Choisissez votre profil.", "success");
+
+    setStatus(
+      $("authStatus"),
+      "Vérification réussie. Choisis ton profil.",
+      "success"
+    );
   } catch (error) {
     showError(error.message);
   } finally {
@@ -209,23 +321,41 @@ $("challengeForm").addEventListener("submit", async event => {
   }
 });
 
+/* Retour à la connexion */
+
 $("backToLogin").addEventListener("click", () => {
   apiSession = null;
+  pendingUsername = "";
+
+  $("challengePassword").value = "";
+  $("securityAnswer").value = "";
+
   showAuthPanel("loginPanel");
 });
+
+/* Sélection du profil */
 
 $("accountForm").addEventListener("submit", async event => {
   event.preventDefault();
 
-  const account = currentAccounts[Number($("accountSelect").value)];
-  if (!account) return;
+  const index = Number($("accountSelect").value);
+  const account = currentAccounts[index];
+
+  if (!account) {
+    showError("Sélectionne un profil valide.");
+    return;
+  }
 
   const button = $("accountForm").querySelector("button");
+
   button.disabled = true;
   button.textContent = "Ouverture…";
 
   try {
-    await api("select", { accountId: account.id });
+    await api("select", {
+      accountId: account.id
+    });
+
     openApp(account);
   } catch (error) {
     showError(error.message);
@@ -235,19 +365,31 @@ $("accountForm").addEventListener("submit", async event => {
   }
 });
 
+/* =========================
+   NAVIGATION
+========================= */
+
 function showPage(name) {
   if (!pages[name]) return;
 
   document.querySelectorAll(".page").forEach(page => {
-    page.classList.toggle("active", page.id === `page-${name}`);
+    page.classList.toggle(
+      "active",
+      page.id === `page-${name}`
+    );
   });
 
   document.querySelectorAll("[data-page]").forEach(button => {
-    button.classList.toggle("active", button.dataset.page === name);
+    button.classList.toggle(
+      "active",
+      button.dataset.page === name
+    );
   });
 
   $("pageName").textContent = pages[name];
+
   document.title = `${pages[name]} — Kolybri Web`;
+
   closeMenu();
 
   if (name === "grades" && !currentGrades) loadGrades();
@@ -256,35 +398,50 @@ function showPage(name) {
 }
 
 document.querySelectorAll("[data-page]").forEach(button => {
-  button.addEventListener("click", () => showPage(button.dataset.page));
+  button.addEventListener("click", () => {
+    showPage(button.dataset.page);
+  });
 });
 
 document.querySelectorAll("[data-goto]").forEach(button => {
-  button.addEventListener("click", () => showPage(button.dataset.goto));
+  button.addEventListener("click", () => {
+    showPage(button.dataset.goto);
+  });
 });
 
-function responseData(result) {
-  return result?.data ?? {};
-}
+/* =========================
+   TABLEAU DE BORD
+========================= */
 
 async function loadDashboard() {
-  await loadGrades();
-  await loadHomeworks();
-  await loadTimetable();
+  await Promise.all([
+    loadGrades(),
+    loadHomeworks(),
+    loadTimetable()
+  ]);
+
   updateDashboard();
 }
 
+/* =========================
+   NOTES
+========================= */
+
 async function loadGrades() {
-  $("gradesTable").innerHTML = '<tr><td colspan="4">Chargement…</td></tr>';
+  $("gradesTable").innerHTML =
+    '<tr><td colspan="4">Chargement…</td></tr>';
 
   try {
     const result = await api("grades");
+
     currentGrades = responseData(result);
+
     renderGrades();
     updateDashboard();
   } catch (error) {
     $("gradesTable").innerHTML =
       `<tr><td colspan="4">${escapeHTML(error.message)}</td></tr>`;
+
     $("homeGradeList").textContent = error.message;
   }
 }
@@ -292,66 +449,125 @@ async function loadGrades() {
 function renderGrades() {
   const data = currentGrades || {};
   const periods = data.periodes || [];
+
   const select = $("periodSelect");
   const previous = select.value;
 
   select.innerHTML = "";
+
   periods.forEach(period => {
     const option = document.createElement("option");
+
     option.value = period.idPeriode || period.codePeriode;
     option.textContent = period.periode || option.value;
+
     select.appendChild(option);
   });
 
-  if (previous && [...select.options].some(o => o.value === previous)) {
+  if (
+    previous &&
+    [...select.options].some(option => option.value === previous)
+  ) {
     select.value = previous;
   }
 
-  const selected = periods.find(p =>
-    (p.idPeriode || p.codePeriode) === select.value
+  const selected = periods.find(period =>
+    (period.idPeriode || period.codePeriode) === select.value
   ) || periods[0];
 
   const average = selected?.ensembleMatieres?.moyenneGenerale;
-  $("generalAverage").textContent = average ? `${average}/20` : "—";
-  $("averageCircle").textContent = average
-    ? `${Math.round(Number(String(average).replace(",", ".")) * 5)}%`
-    : "—";
-  $("averageCaption").textContent = selected?.periode || "Moyenne non communiquée";
+
+  $("generalAverage").textContent =
+    average !== undefined && average !== null && average !== ""
+      ? `${average}/20`
+      : "—";
+
+  $("averageCircle").textContent =
+    average !== undefined && average !== null && average !== ""
+      ? `${Math.round(
+          Number(String(average).replace(",", ".")) * 5
+        )}%`
+      : "—";
+
+  $("averageCaption").textContent =
+    selected?.periode || "Moyenne non communiquée";
 
   const notes = (data.notes || []).filter(note =>
-    !selected || note.codePeriode === (selected.codePeriode || selected.idPeriode)
+    !selected ||
+    note.codePeriode ===
+      (selected.codePeriode || selected.idPeriode)
   );
 
-  $("gradesTable").innerHTML = notes.length ? notes.map(note => `
-    <tr>
-      <td>${escapeHTML(note.libelleMatiere || note.codeMatiere || "Matière")}</td>
-      <td>${escapeHTML(note.devoir || note.typeDevoir || "Évaluation")}</td>
-      <td>${escapeHTML(formatDate(note.date))}</td>
-      <td class="mark">${escapeHTML(note.valeur ?? "—")}/${escapeHTML(note.noteSur ?? "20")}</td>
-    </tr>
-  `).join("") : '<tr><td colspan="4">Aucune note disponible.</td></tr>';
+  $("gradesTable").innerHTML = notes.length
+    ? notes.map(note => `
+        <tr>
+          <td>${escapeHTML(
+            note.libelleMatiere ||
+            note.codeMatiere ||
+            "Matière"
+          )}</td>
 
-  const subjects = selected?.ensembleMatieres?.disciplines || [];
-  $("homeGradeList").innerHTML = subjects.length ? subjects.slice(0, 5).map(item => `
-    <div class="data-row">
-      <span class="data-dot"></span>
-      <div><b>${escapeHTML(item.discipline)}</b><small>Moyenne de la matière</small></div>
-      <span class="data-value">${escapeHTML(item.moyenne ?? "—")}</span>
-    </div>
-  `).join("") : "Aucune moyenne par matière disponible.";
+          <td>${escapeHTML(
+            note.devoir ||
+            note.typeDevoir ||
+            "Évaluation"
+          )}</td>
+
+          <td>${escapeHTML(formatDate(note.date))}</td>
+
+          <td class="mark">
+            ${escapeHTML(note.valeur ?? "—")}/${escapeHTML(
+              note.noteSur ?? "20"
+            )}
+          </td>
+        </tr>
+      `).join("")
+    : '<tr><td colspan="4">Aucune note disponible.</td></tr>';
+
+  const subjects =
+    selected?.ensembleMatieres?.disciplines || [];
+
+  $("homeGradeList").innerHTML = subjects.length
+    ? subjects.slice(0, 5).map(item => `
+        <div class="data-row">
+          <span class="data-dot"></span>
+
+          <div>
+            <b>${escapeHTML(item.discipline)}</b>
+            <small>Moyenne de la matière</small>
+          </div>
+
+          <span class="data-value">
+            ${escapeHTML(item.moyenne ?? "—")}
+          </span>
+        </div>
+      `).join("")
+    : "Aucune moyenne par matière disponible.";
 }
 
 $("periodSelect").addEventListener("change", renderGrades);
 $("refreshGrades").addEventListener("click", loadGrades);
 
+/* =========================
+   DEVOIRS
+========================= */
+
 function flattenHomeworks(data) {
   if (Array.isArray(data)) return data;
+
   const list = [];
+
   Object.entries(data || {}).forEach(([date, items]) => {
     if (Array.isArray(items)) {
-      items.forEach(item => list.push({ ...item, dateDevoir: date }));
+      items.forEach(item => {
+        list.push({
+          ...item,
+          dateDevoir: date
+        });
+      });
     }
   });
+
   return list;
 }
 
@@ -360,7 +576,9 @@ async function loadHomeworks() {
 
   try {
     const result = await api("homeworks");
+
     currentHomeworks = responseData(result);
+
     renderHomeworks();
     updateDashboard();
   } catch (error) {
@@ -375,16 +593,31 @@ function renderHomeworks() {
   const makeRow = item => `
     <div class="data-row">
       <span class="data-dot"></span>
+
       <div>
-        <b>${escapeHTML(item.matiere || item.codeMatiere || "Devoir")}</b>
-        <small>${escapeHTML(formatDate(item.dateDevoir || item.donneLe))}</small>
+        <b>${escapeHTML(
+          item.matiere ||
+          item.codeMatiere ||
+          "Devoir"
+        )}</b>
+
+        <small>
+          ${escapeHTML(
+            formatDate(item.dateDevoir || item.donneLe)
+          )}
+        </small>
       </div>
-      <span class="data-value">${item.effectue ? "Effectué" : "À faire"}</span>
-    </div>`;
+
+      <span class="data-value">
+        ${item.effectue ? "Effectué" : "À faire"}
+      </span>
+    </div>
+  `;
 
   $("homeworkList").innerHTML = list.length
     ? list.map(makeRow).join("")
     : "Aucun devoir communiqué.";
+
   $("homeHomeworkList").innerHTML = list.length
     ? list.slice(0, 4).map(makeRow).join("")
     : "Aucun devoir communiqué.";
@@ -392,13 +625,24 @@ function renderHomeworks() {
 
 $("refreshHomeworks").addEventListener("click", loadHomeworks);
 
+/* =========================
+   EMPLOI DU TEMPS
+========================= */
+
 async function loadTimetable() {
-  const date = $("timetableDate").value || new Date().toISOString().slice(0, 10);
+  const date =
+    $("timetableDate").value ||
+    new Date().toISOString().slice(0, 10);
+
   $("timetableList").textContent = "Chargement…";
 
   try {
-    const result = await api("timetable", { date });
+    const result = await api("timetable", {
+      date
+    });
+
     currentTimetable = responseData(result);
+
     renderTimetable();
     updateDashboard();
   } catch (error) {
@@ -407,62 +651,111 @@ async function loadTimetable() {
 }
 
 function renderTimetable() {
-  const items = Array.isArray(currentTimetable) ? currentTimetable : [];
+  const items = Array.isArray(currentTimetable)
+    ? currentTimetable
+    : [];
+
   const sorted = [...items].sort((a, b) =>
-    String(a.start_date || "").localeCompare(String(b.start_date || ""))
+    String(a.start_date || "").localeCompare(
+      String(b.start_date || "")
+    )
   );
 
-  $("timetableList").innerHTML = sorted.length ? sorted.map(item => {
-    const start = String(item.start_date || "").slice(11, 16);
-    const end = String(item.end_date || "").slice(11, 16);
+  $("timetableList").innerHTML = sorted.length
+    ? sorted.map(item => {
+        const start = String(
+          item.start_date || ""
+        ).slice(11, 16);
 
-    return `
-      <div class="schedule-row">
-        <time>${escapeHTML(start || "—")}</time>
-        <div class="lesson">
-          <b>${escapeHTML(item.matiere || item.text || "Cours")}</b>
-          <small>${escapeHTML([
-            end ? `Fin ${end}` : "",
-            item.salle || "",
-            item.prof || ""
-          ].filter(Boolean).join(" · "))}</small>
-        </div>
-      </div>`;
-  }).join("") : "Aucun cours communiqué pour cette date.";
+        const end = String(
+          item.end_date || ""
+        ).slice(11, 16);
+
+        return `
+          <div class="schedule-row">
+            <time>${escapeHTML(start || "—")}</time>
+
+            <div class="lesson">
+              <b>${escapeHTML(
+                item.matiere ||
+                item.text ||
+                "Cours"
+              )}</b>
+
+              <small>
+                ${escapeHTML([
+                  end ? `Fin ${end}` : "",
+                  item.salle || "",
+                  item.prof || ""
+                ].filter(Boolean).join(" · "))}
+              </small>
+            </div>
+          </div>
+        `;
+      }).join("")
+    : "Aucun cours communiqué pour cette date.";
 }
 
 $("refreshTimetable").addEventListener("click", loadTimetable);
 
+/* =========================
+   MISE À JOUR DU TABLEAU
+========================= */
+
 function updateDashboard() {
   const period = currentGrades?.periodes?.[0];
-  const average = period?.ensembleMatieres?.moyenneGenerale;
-  $("homeAverage").textContent = average ? `${average}/20` : "—";
+
+  const average =
+    period?.ensembleMatieres?.moyenneGenerale;
+
+  $("homeAverage").textContent =
+    average !== undefined && average !== null && average !== ""
+      ? `${average}/20`
+      : "—";
 
   const homeworkList = flattenHomeworks(currentHomeworks);
+
   $("homeworkCount").textContent = currentHomeworks
     ? homeworkList.filter(item => !item.effectue).length
     : "—";
 
-  const courses = Array.isArray(currentTimetable) ? currentTimetable : [];
-  $("courseCount").textContent = currentTimetable ? courses.length : "—";
+  const courses = Array.isArray(currentTimetable)
+    ? currentTimetable
+    : [];
+
+  $("courseCount").textContent = currentTimetable
+    ? courses.length
+    : "—";
 }
 
-$("refreshTimetable").addEventListener("click", loadTimetable);
+/* =========================
+   THÈME
+========================= */
 
 function toggleTheme() {
   document.body.classList.toggle("dark");
-  $("themeButton").textContent =
-    document.body.classList.contains("dark") ? "☀" : "☾";
+
+  const symbol =
+    document.body.classList.contains("dark")
+      ? "☀"
+      : "☾";
+
+  $("themeButton").textContent = symbol;
+  $("themeButton2").textContent = symbol;
 }
 
 $("themeButton").addEventListener("click", toggleTheme);
 $("themeButton2").addEventListener("click", toggleTheme);
 
+/* =========================
+   DÉCONNEXION
+========================= */
+
 async function logout() {
   try {
     await api("logout");
   } catch {
-    // La session est de toute façon supprimée de la mémoire ci-dessous.
+    // La session locale sera tout de même effacée.
   }
 
   apiSession = null;
@@ -475,15 +768,27 @@ async function logout() {
 
   $("appView").hidden = true;
   $("authView").hidden = false;
+
   $("password").value = "";
   $("challengePassword").value = "";
   $("username").value = "";
+  $("securityAnswer").value = "";
+
   showAuthPanel("loginPanel");
-  setStatus($("authStatus"), "Vous êtes déconnecté.", "success");
+
+  setStatus(
+    $("authStatus"),
+    "Vous êtes déconnecté.",
+    "success"
+  );
 }
 
 $("logoutButton").addEventListener("click", logout);
 $("settingsLogout").addEventListener("click", logout);
+
+/* =========================
+   MENU LATÉRAL
+========================= */
 
 const sidebar = $("sidebar");
 const overlay = $("overlay");
@@ -492,6 +797,7 @@ function openMenu() {
   sidebar.classList.add("open");
   overlay.classList.add("show");
 }
+
 function closeMenu() {
   sidebar.classList.remove("open");
   overlay.classList.remove("show");
@@ -499,6 +805,9 @@ function closeMenu() {
 
 $("menuButton").addEventListener("click", openMenu);
 overlay.addEventListener("click", closeMenu);
+
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape") closeMenu();
+  if (event.key === "Escape") {
+    closeMenu();
+  }
 });

@@ -31,6 +31,14 @@
           <label for="password">Mot de passe</label>
           <input id="password" name="password" type="password" autocomplete="current-password" required>
 
+          <div class="remember-row">
+            <label class="remember-label">
+              <input id="rememberMe" type="checkbox">
+              <span>Rester connecté</span>
+            </label>
+            <a class="forgot-link" href="https://api.ecoledirecte.com/mot-de-passe-oublie.awp" target="_blank" rel="noopener noreferrer">Mot de passe oublié ?</a>
+          </div>
+
           <button class="primary-button full" type="submit">Se connecter</button>
         </form>
       </div>
@@ -56,7 +64,7 @@
       </div>
 
       <div id="accountPanel" hidden>
-        <p class="eyebrow">SÉLECTION DU COMPTE</p>
+        <p class="eyebrow">SÉLECTION DU PROFIL</p>
         <h1>Quel espace ouvrir ?</h1>
         <p class="muted">Choisissez le profil ÉcoleDirecte à utiliser.</p>
         <form id="accountForm">
@@ -127,7 +135,7 @@
               <div class="stat-icon blue">▤</div>
               <span>Moyenne générale</span>
               <strong id="homeAverage">—</strong>
-              <em>Selon les données ÉcoleDirecte</em>
+              <em>Selon la période sélectionnée</em>
             </article>
             <article class="stat-card">
               <div class="stat-icon orange">☑</div>
@@ -212,7 +220,7 @@
           <article class="panel settings-panel">
             <div class="setting-row"><div><b>Apparence</b><small>Choisissez le thème de l'interface.</small></div><button class="secondary-button" id="themeButton2">Changer le thème</button></div>
             <div class="setting-row"><div><b>Compte connecté</b><small id="settingsAccount">—</small></div><span class="status-label">Connecté</span></div>
-            <div class="setting-row"><div><b>Version API</b><small>4.104.6 · version utilisée par le client Android Kolybri consulté.</small></div><span class="status-label warning">À confirmer</span></div>
+            <div class="setting-row"><div><b>Session</b><small>Le réglage « Rester connecté » se choisit sur l'écran de connexion.</small></div><span class="status-label">Sécurisée</span></div>
             <div class="setting-row"><div><b>Déconnexion</b><small>Fermer la session Kolybri Web.</small></div><button class="secondary-button" id="settingsLogout">Déconnexion</button></div>
           </article>
         </section>

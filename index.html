@@ -4,7 +4,6 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#347fe8">
-  <meta name="description" content="Kolybri Web — votre espace scolaire.">
   <title>Kolybri Web</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -13,20 +12,75 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div class="app">
-    <aside class="sidebar" id="sidebar">
-      <a class="brand" href="#" aria-label="Kolybri accueil">
+  <main id="authView" class="auth-screen">
+    <div class="auth-card">
+      <a class="brand auth-brand" href="#">
         <span class="brand-mark">K</span>
-        <span>Kolybri</span>
-        <small>WEB</small>
+        <span>Kolybri</span><small>WEB</small>
+      </a>
+
+      <div id="loginPanel">
+        <p class="eyebrow">VOTRE ESPACE SCOLAIRE</p>
+        <h1>Connexion</h1>
+        <p class="muted">Connectez-vous avec votre compte ÉcoleDirecte.</p>
+
+        <form id="loginForm">
+          <label for="username">Identifiant ÉcoleDirecte</label>
+          <input id="username" name="username" autocomplete="username" required>
+
+          <label for="password">Mot de passe</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+
+          <button class="primary-button full" type="submit">Se connecter</button>
+        </form>
+      </div>
+
+      <div id="challengePanel" hidden>
+        <p class="eyebrow">VÉRIFICATION DE SÉCURITÉ</p>
+        <h1>Confirmez votre identité</h1>
+        <p class="muted">ÉcoleDirecte demande une vérification supplémentaire pour ce nouvel appareil.</p>
+        <div class="question-box">
+          <span>QUESTION DE SÉCURITÉ</span>
+          <strong id="securityQuestion"></strong>
+        </div>
+        <form id="challengeForm">
+          <label for="securityAnswer">Votre réponse</label>
+          <select id="securityAnswer" required>
+            <option value="">Choisissez une réponse</option>
+          </select>
+          <label for="challengePassword">Mot de passe ÉcoleDirecte</label>
+          <input id="challengePassword" type="password" autocomplete="current-password" required>
+          <button class="primary-button full" type="submit">Valider la vérification</button>
+          <button class="text-button full" id="backToLogin" type="button">Retour à la connexion</button>
+        </form>
+      </div>
+
+      <div id="accountPanel" hidden>
+        <p class="eyebrow">SÉLECTION DU COMPTE</p>
+        <h1>Quel espace ouvrir ?</h1>
+        <p class="muted">Choisissez le profil ÉcoleDirecte à utiliser.</p>
+        <form id="accountForm">
+          <label for="accountSelect">Compte</label>
+          <select id="accountSelect" required></select>
+          <button class="primary-button full" type="submit">Ouvrir mon espace</button>
+        </form>
+      </div>
+
+      <div id="authStatus" class="status-message" role="status" aria-live="polite"></div>
+      <p class="auth-foot">Kolybri Web · Client indépendant · Non affilié à ÉcoleDirecte / Aplim.</p>
+    </div>
+  </main>
+
+  <div id="appView" class="app" hidden>
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#">
+        <span class="brand-mark">K</span>
+        <span>Kolybri</span><small>WEB</small>
       </a>
 
       <div class="profile">
-        <div class="avatar">P</div>
-        <div>
-          <strong>Profil de démonstration</strong>
-          <span>Élève · Mode aperçu</span>
-        </div>
+        <div class="avatar" id="avatar">K</div>
+        <div><strong id="profileName">Mon compte</strong><span id="profileClass">ÉcoleDirecte</span></div>
       </div>
 
       <p class="nav-label">ESPACE SCOLAIRE</p>
@@ -35,12 +89,12 @@
         <button class="nav-item" data-page="grades"><span>▤</span> Notes</button>
         <button class="nav-item" data-page="homeworks"><span>☑</span> Devoirs</button>
         <button class="nav-item" data-page="timetable"><span>▦</span> Emploi du temps</button>
-        <button class="nav-item" data-page="messages"><span>✉</span> Messagerie <i class="nav-dot"></i></button>
+        <button class="nav-item" data-page="messages"><span>✉</span> Messagerie</button>
       </nav>
 
       <div class="sidebar-bottom">
         <button class="nav-item" data-page="settings"><span>⚙</span> Paramètres</button>
-        <div class="demo-note">Aperçu de Kolybri Web<br><b>Données fictives</b></div>
+        <button class="nav-item logout" id="logoutButton"><span>↪</span> Déconnexion</button>
       </div>
     </aside>
 
@@ -49,117 +103,121 @@
         <button class="icon-button mobile-menu" id="menuButton" aria-label="Ouvrir le menu">☰</button>
         <div class="breadcrumb">Kolybri <span>/</span> <b id="pageName">Accueil</b></div>
         <div class="top-actions">
-          <span class="demo-pill"><i></i> Démonstration</span>
+          <span class="connected-pill"><i></i> Connecté</span>
           <button class="icon-button" id="themeButton" aria-label="Changer le thème">☾</button>
-          <div class="mini-avatar">P</div>
+          <div class="mini-avatar" id="miniAvatar">K</div>
         </div>
       </header>
 
       <section class="content">
-        <div class="demo-banner">
-          <span>ⓘ</span>
-          <div><b>Mode démonstration</b><br>Les notes, devoirs et messages affichés sont fictifs. Aucune connexion à ÉcoleDirecte n'est active.</div>
-        </div>
+        <div id="globalStatus" class="status-message" role="status" aria-live="polite"></div>
 
         <section class="page active" id="page-home">
           <div class="welcome">
             <div>
-              <p class="eyebrow" id="todayLabel">VOTRE ESPACE SCOLAIRE</p>
-              <h1>Bonjour, Pierrick <span>👋</span></h1>
-              <p class="muted">Voici un aperçu de votre journée.</p>
+              <p class="eyebrow">VOTRE ESPACE SCOLAIRE</p>
+              <h1>Bonjour, <span id="welcomeName">vous</span> 👋</h1>
+              <p class="muted">Retrouvez les informations de votre compte.</p>
             </div>
-            <div class="date-card"><span>AUJOURD'HUI</span><strong id="todayDate">—</strong></div>
+            <div class="date-card"><span>AUJOURD'HUI</span><strong id="todayDate"></strong></div>
           </div>
 
           <div class="stats-grid">
             <article class="stat-card">
-              <div class="stat-icon blue">▤</div><span>Moyenne générale</span>
-              <strong>15,8<small>/20</small></strong><em class="positive">+0,4 ce trimestre</em>
+              <div class="stat-icon blue">▤</div>
+              <span>Moyenne générale</span>
+              <strong id="homeAverage">—</strong>
+              <em>Selon les données ÉcoleDirecte</em>
             </article>
             <article class="stat-card">
-              <div class="stat-icon orange">☑</div><span>Devoirs à faire</span>
-              <strong>3</strong><em>Cette semaine</em>
+              <div class="stat-icon orange">☑</div>
+              <span>Devoirs à venir</span>
+              <strong id="homeworkCount">—</strong>
+              <em>Cahier de textes</em>
             </article>
             <article class="stat-card">
-              <div class="stat-icon violet">▦</div><span>Prochain cours</span>
-              <strong class="stat-word">Maths</strong><em>À 14 h 00 · Salle 204</em>
+              <div class="stat-icon violet">▦</div>
+              <span>Cours aujourd'hui</span>
+              <strong id="courseCount">—</strong>
+              <em>Emploi du temps</em>
             </article>
           </div>
 
           <div class="dashboard-grid">
             <article class="panel">
-              <div class="panel-heading"><div><p class="eyebrow">ORGANISATION</p><h2>À faire prochainement</h2></div><button class="text-button" data-goto="homeworks">Tout voir →</button></div>
-              <div class="task-list">
-                <div class="task"><span class="subject-dot dot-blue"></span><div><b>Exercices de mathématiques</b><small>Pour le 5 janvier · Maths</small></div><span class="task-tag urgent">Demain</span></div>
-                <div class="task"><span class="subject-dot dot-green"></span><div><b>Lire le chapitre 4</b><small>Pour le 6 janvier · Français</small></div><span class="task-tag">À venir</span></div>
-                <div class="task"><span class="subject-dot dot-orange"></span><div><b>Apprendre la leçon</b><small>Pour le 8 janvier · Histoire</small></div><span class="task-tag">À venir</span></div>
+              <div class="panel-heading">
+                <div><p class="eyebrow">ORGANISATION</p><h2>Prochains devoirs</h2></div>
+                <button class="text-button" data-goto="homeworks">Tout voir →</button>
               </div>
+              <div id="homeHomeworkList" class="empty-state">Chargement des devoirs…</div>
             </article>
-
             <article class="panel">
-              <div class="panel-heading"><div><p class="eyebrow">SCOLARITÉ</p><h2>Dernières notes</h2></div><button class="text-button" data-goto="grades">Tout voir →</button></div>
-              <div class="grade-list">
-                <div class="grade"><div><b>Mathématiques</b><small>Contrôle · 18 décembre</small></div><strong>17<span>/20</span></strong></div>
-                <div class="grade"><div><b>Français</b><small>Rédaction · 16 décembre</small></div><strong>15<span>/20</span></strong></div>
-                <div class="grade"><div><b>Histoire-géo</b><small>Évaluation · 12 décembre</small></div><strong>16<span>/20</span></strong></div>
+              <div class="panel-heading">
+                <div><p class="eyebrow">SCOLARITÉ</p><h2>Dernières notes</h2></div>
+                <button class="text-button" data-goto="grades">Tout voir →</button>
               </div>
+              <div id="homeGradeList" class="empty-state">Chargement des notes…</div>
             </article>
           </div>
         </section>
 
         <section class="page" id="page-grades">
-          <div class="page-heading"><div><p class="eyebrow">RÉSULTATS SCOLAIRES</p><h1>Mes notes</h1><p class="muted">Consultez vos résultats et votre moyenne.</p></div><span class="period-pill">Trimestre 2</span></div>
-          <div class="average-card"><div><span>MOYENNE GÉNÉRALE</span><strong>15,8<small>/20</small></strong><p>Exemple de moyenne fictive</p></div><div class="average-circle">79%</div></div>
-          <article class="panel table-panel"><h2>Détail des notes</h2>
-            <div class="table-wrap"><table><thead><tr><th>Matière</th><th>Évaluation</th><th>Date</th><th>Note</th></tr></thead><tbody>
-              <tr><td>Mathématiques</td><td>Contrôle</td><td>18/12</td><td class="mark">17/20</td></tr>
-              <tr><td>Français</td><td>Rédaction</td><td>16/12</td><td class="mark">15/20</td></tr>
-              <tr><td>Histoire-géo</td><td>Évaluation</td><td>12/12</td><td class="mark">16/20</td></tr>
-              <tr><td>Anglais</td><td>Compréhension</td><td>10/12</td><td class="mark">14/20</td></tr>
-              <tr><td>SVT</td><td>Quiz</td><td>08/12</td><td class="mark">17/20</td></tr>
-            </tbody></table></div>
-          </article>
-        </section>
-
-        <section class="page" id="page-homeworks">
-          <div class="page-heading"><div><p class="eyebrow">ORGANISATION</p><h1>Mes devoirs</h1><p class="muted">Retrouvez les devoirs à effectuer.</p></div></div>
-          <article class="panel"><div class="panel-heading"><h2>Travail à faire</h2><span class="count-pill">3 devoirs</span></div>
-            <div class="task-list large">
-              <div class="task"><span class="subject-dot dot-blue"></span><div><b>Exercices 12 à 15, page 84</b><small>Mathématiques · Pour le 5 janvier</small></div><span class="task-tag urgent">Prioritaire</span></div>
-              <div class="task"><span class="subject-dot dot-green"></span><div><b>Lire le chapitre 4</b><small>Français · Pour le 6 janvier</small></div><span class="task-tag">À faire</span></div>
-              <div class="task"><span class="subject-dot dot-orange"></span><div><b>Apprendre la leçon sur la Révolution</b><small>Histoire · Pour le 8 janvier</small></div><span class="task-tag">À faire</span></div>
+          <div class="page-heading">
+            <div><p class="eyebrow">RÉSULTATS SCOLAIRES</p><h1>Mes notes</h1><p class="muted">Notes et moyennes récupérées depuis ÉcoleDirecte.</p></div>
+          </div>
+          <div class="toolbar">
+            <label for="periodSelect">Période</label>
+            <select id="periodSelect"><option value="">Période disponible</option></select>
+            <button class="secondary-button" id="refreshGrades">Actualiser</button>
+          </div>
+          <div class="average-card">
+            <div><span>MOYENNE GÉNÉRALE</span><strong id="generalAverage">—</strong><p id="averageCaption">Données du compte</p></div>
+            <div class="average-circle" id="averageCircle">—</div>
+          </div>
+          <article class="panel table-panel">
+            <h2>Notes par matière</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Matière</th><th>Évaluation</th><th>Date</th><th>Note</th></tr></thead>
+                <tbody id="gradesTable"><tr><td colspan="4">Chargement…</td></tr></tbody>
+              </table>
             </div>
           </article>
         </section>
 
+        <section class="page" id="page-homeworks">
+          <div class="page-heading"><div><p class="eyebrow">ORGANISATION</p><h1>Mes devoirs</h1><p class="muted">Cahier de textes ÉcoleDirecte.</p></div></div>
+          <article class="panel"><div class="panel-heading"><h2>Travail à faire</h2><button class="secondary-button" id="refreshHomeworks">Actualiser</button></div><div id="homeworkList" class="empty-state">Chargement…</div></article>
+        </section>
+
         <section class="page" id="page-timetable">
-          <div class="page-heading"><div><p class="eyebrow">PLANNING</p><h1>Emploi du temps</h1><p class="muted">Un aperçu de votre planning hebdomadaire.</p></div></div>
-          <article class="panel"><h2>Mercredi 31 décembre</h2><div class="schedule">
-            <div class="schedule-row"><time>08:00</time><div class="lesson blue-lesson"><b>Français</b><small>Salle 102 · Mme Martin</small></div></div>
-            <div class="schedule-row"><time>09:00</time><div class="lesson green-lesson"><b>Anglais</b><small>Salle 205 · M. Smith</small></div></div>
-            <div class="schedule-row"><time>10:00</time><div class="empty-slot">Pause</div></div>
-            <div class="schedule-row"><time>11:00</time><div class="lesson orange-lesson"><b>Histoire-géographie</b><small>Salle 108 · M. Bernard</small></div></div>
-            <div class="schedule-row"><time>14:00</time><div class="lesson violet-lesson"><b>Mathématiques</b><small>Salle 204 · Mme Robert</small></div></div>
-          </div></article>
+          <div class="page-heading"><div><p class="eyebrow">PLANNING</p><h1>Emploi du temps</h1><p class="muted">Cours récupérés depuis ÉcoleDirecte.</p></div></div>
+          <div class="toolbar">
+            <label for="timetableDate">Date</label>
+            <input id="timetableDate" type="date">
+            <button class="secondary-button" id="refreshTimetable">Afficher</button>
+          </div>
+          <article class="panel"><div id="timetableList" class="empty-state">Chargement…</div></article>
         </section>
 
         <section class="page" id="page-messages">
-          <div class="page-heading"><div><p class="eyebrow">COMMUNICATION</p><h1>Messagerie</h1><p class="muted">Vos échanges scolaires (exemples fictifs).</p></div></div>
-          <article class="panel message-list">
-            <div class="message"><div class="message-avatar">M</div><div><b>Madame Martin</b><small>Devoirs de français</small><p>N'oubliez pas de lire le chapitre 4 pour la prochaine séance.</p></div><span class="message-time">Hier</span></div>
-            <div class="message"><div class="message-avatar purple">V</div><div><b>Vie scolaire</b><small>Information</small><p>Le planning de la semaine prochaine est disponible.</p></div><span class="message-time">Lundi</span></div>
-            <div class="message"><div class="message-avatar green">M</div><div><b>Monsieur Bernard</b><small>Histoire-géographie</small><p>La fiche de révision est à retrouver dans le cahier de textes.</p></div><span class="message-time">Vendredi</span></div>
+          <div class="page-heading"><div><p class="eyebrow">COMMUNICATION</p><h1>Messagerie</h1><p class="muted">Messagerie ÉcoleDirecte.</p></div></div>
+          <article class="panel">
+            <div class="not-ready"><span>✉</span><h2>Intégration en préparation</h2><p>La route de messagerie et ses paramètres doivent encore être vérifiés sur la version actuelle de l'API avant d'activer cette fonction.</p></div>
           </article>
         </section>
 
         <section class="page" id="page-settings">
-          <div class="page-heading"><div><p class="eyebrow">PERSONNALISATION</p><h1>Paramètres</h1><p class="muted">Personnalisez votre interface Kolybri.</p></div></div>
-          <article class="panel settings-panel"><div class="setting-row"><div><b>Apparence</b><small>Choisissez le thème de l'interface.</small></div><button class="secondary-button" id="themeButton2">Changer le thème</button></div>
-          <div class="setting-row"><div><b>Version Web</b><small>Interface de démonstration · 1.0.0</small></div><span class="status-label">Aperçu</span></div>
-          <div class="setting-row"><div><b>Connexion ÉcoleDirecte</b><small>La connexion réelle n'est pas activée dans cette version.</small></div><span class="status-label warning">Non disponible</span></div></article>
+          <div class="page-heading"><div><p class="eyebrow">PERSONNALISATION</p><h1>Paramètres</h1><p class="muted">Personnalisez votre interface.</p></div></div>
+          <article class="panel settings-panel">
+            <div class="setting-row"><div><b>Apparence</b><small>Choisissez le thème de l'interface.</small></div><button class="secondary-button" id="themeButton2">Changer le thème</button></div>
+            <div class="setting-row"><div><b>Compte connecté</b><small id="settingsAccount">—</small></div><span class="status-label">Connecté</span></div>
+            <div class="setting-row"><div><b>Version API</b><small>4.104.6 · version utilisée par le client Android Kolybri consulté.</small></div><span class="status-label warning">À confirmer</span></div>
+            <div class="setting-row"><div><b>Déconnexion</b><small>Fermer la session Kolybri Web.</small></div><button class="secondary-button" id="settingsLogout">Déconnexion</button></div>
+          </article>
         </section>
       </section>
-      <footer>© 2026 Kolybri-Lab · Interface Web indépendante · Non affilié à ÉcoleDirecte / Aplim.</footer>
+      <footer>© 2026 Kolybri-Lab · Client indépendant · Non affilié à ÉcoleDirecte / Aplim.</footer>
     </main>
   </div>
   <div class="mobile-overlay" id="overlay"></div>

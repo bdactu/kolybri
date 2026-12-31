@@ -1,5 +1,6 @@
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
 
+let apiSession = null;
 let currentAccounts = [];
 let currentAccount = null;
 let currentGrades = null;
@@ -21,24 +22,30 @@ async function api(action, payload = {}) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "same-origin",
-    body: JSON.stringify({ action, ...payload })
+    body: JSON.stringify({
+      action,
+      ...payload,
+      session: payload.session || apiSession,
+      accountId: payload.accountId || currentAccount?.id
+    })
   });
 
   let result;
   try {
     result = await response.json();
   } catch {
-    throw new Error("Le serveur a renvoyé une réponse illisible.");
+    throw new Error("Réponse serveur illisible.");
   }
 
   if (!response.ok || result.ok === false) {
     throw new Error(result.message || "Une erreur est survenue.");
   }
 
+  if (result.session) apiSession = result.session;
   return result;
 }
 
-function status(element, message, type = "") {
+function setStatus(element, message, type = "") {
   element.textContent = message || "";
   element.className = "status-message" + (type ? ` ${type}` : "");
 }
@@ -47,67 +54,39 @@ function showAuthPanel(name) {
   ["loginPanel", "challengePanel", "accountPanel"].forEach(id => {
     $(id).hidden = id !== name;
   });
-  status($("authStatus"), "");
+  setStatus($("authStatus"), "");
 }
 
 function showError(message) {
-  status($("authStatus"), message, "error");
+  setStatus($("authStatus"), message, "error");
 }
 
 function decodeBase64(value) {
   try {
-    const binary = atob(value);
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const bytes = Uint8Array.from(atob(value), c => c.charCodeAt(0));
     return new TextDecoder().decode(bytes);
   } catch {
-    return value;
+    return value || "";
   }
 }
 
 function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, char => ({
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;"
-  })[char]);
+  })[c]);
 }
 
 function formatDate(value) {
   if (!value) return "Date non précisée";
   const date = new Date(`${String(value).slice(0, 10)}T12:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString("fr-FR", {
-    day: "numeric", month: "long", year: "numeric"
-  });
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
 }
 
-function getAccountName(account) {
+function accountName(account) {
   return [account?.prenom, account?.nom].filter(Boolean).join(" ") ||
     account?.identifiant || "Mon compte";
-}
-
-function setAccountUI(account) {
-  currentAccount = account;
-  const name = getAccountName(account);
-  const initial = name.trim().charAt(0).toUpperCase() || "K";
-
-  $("profileName").textContent = name;
-  $("profileClass").textContent =
-    account?.profile?.classe?.libelle || account?.nomEtablissement || "ÉcoleDirecte";
-  $("welcomeName").textContent = account?.prenom || name;
-  $("avatar").textContent = initial;
-  $("miniAvatar").textContent = initial;
-  $("settingsAccount").textContent =
-    `${name} · ${account?.nomEtablissement || "ÉcoleDirecte"}`;
-
-  $("authView").hidden = true;
-  $("appView").hidden = false;
-
-  const now = new Date();
-  $("todayDate").textContent = now.toLocaleDateString("fr-FR", {
-    weekday: "long", day: "numeric", month: "long"
-  });
-  $("timetableDate").value = now.toISOString().slice(0, 10);
-
-  loadDashboard();
 }
 
 function showAccountPicker(accounts) {
@@ -119,7 +98,7 @@ function showAccountPicker(accounts) {
     const option = document.createElement("option");
     option.value = String(index);
     option.textContent =
-      `${getAccountName(account)} — ${account.nomEtablissement || "Établissement"}`;
+      `${accountName(account)} — ${account.nomEtablissement || "ÉcoleDirecte"}`;
     select.appendChild(option);
   });
 
@@ -131,41 +110,65 @@ function showAccountPicker(accounts) {
   showAuthPanel("accountPanel");
 }
 
+function openApp(account) {
+  currentAccount = account;
+  const name = accountName(account);
+  const initial = name.charAt(0).toUpperCase() || "K";
+
+  $("profileName").textContent = name;
+  $("profileClass").textContent =
+    account.profile?.classe?.libelle || account.nomEtablissement || "ÉcoleDirecte";
+  $("welcomeName").textContent = account.prenom || name;
+  $("avatar").textContent = initial;
+  $("miniAvatar").textContent = initial;
+  $("settingsAccount").textContent =
+    `${name} · ${account.nomEtablissement || "ÉcoleDirecte"}`;
+
+  $("authView").hidden = true;
+  $("appView").hidden = false;
+
+  $("todayDate").textContent = new Date().toLocaleDateString("fr-FR", {
+    weekday: "long", day: "numeric", month: "long"
+  });
+  $("timetableDate").value = new Date().toISOString().slice(0, 10);
+
+  loadDashboard();
+}
+
 $("loginForm").addEventListener("submit", async event => {
   event.preventDefault();
 
   const username = $("username").value.trim();
   const password = $("password").value;
-
   pendingUsername = username;
+
   const button = $("loginForm").querySelector("button");
   button.disabled = true;
   button.textContent = "Connexion…";
-  status($("authStatus"), "Connexion à ÉcoleDirecte en cours…");
+  setStatus($("authStatus"), "Connexion à ÉcoleDirecte…");
 
   try {
     const result = await api("login", { username, password });
 
     if (result.needsChallenge) {
-      $("securityQuestion").textContent = decodeBase64(result.question || "");
-      const answerSelect = $("securityAnswer");
-      answerSelect.innerHTML = '<option value="">Choisissez une réponse</option>';
+      $("securityQuestion").textContent = decodeBase64(result.question);
+      const select = $("securityAnswer");
+      select.innerHTML = '<option value="">Choisissez une réponse</option>';
 
       (result.propositions || []).forEach(encoded => {
         const option = document.createElement("option");
         option.value = encoded;
         option.textContent = decodeBase64(encoded);
-        answerSelect.appendChild(option);
+        select.appendChild(option);
       });
 
-      $("challengePassword").value = password;
+      $("challengePassword").value = "";
       showAuthPanel("challengePanel");
-      status($("authStatus"), "Une vérification supplémentaire est demandée.", "success");
-      return;
+      setStatus($("authStatus"), "Vérification supplémentaire demandée.", "success");
+    } else {
+      showAccountPicker(result.accounts);
+      setStatus($("authStatus"), "Connexion réussie. Choisissez votre profil.", "success");
     }
-
-    showAccountPicker(result.accounts || []);
-    status($("authStatus"), "Connexion réussie. Choisissez votre profil.", "success");
   } catch (error) {
     showError(error.message);
   } finally {
@@ -188,17 +191,16 @@ $("challengeForm").addEventListener("submit", async event => {
   const button = $("challengeForm").querySelector('button[type="submit"]');
   button.disabled = true;
   button.textContent = "Vérification…";
-  status($("authStatus"), "Validation de la vérification…");
 
   try {
     const result = await api("challenge", {
-      username: pendingUsername || $("username").value.trim(),
+      username: pendingUsername,
       password,
       answer
     });
 
-    showAccountPicker(result.accounts || []);
-    status($("authStatus"), "Vérification réussie. Choisissez votre profil.", "success");
+    showAccountPicker(result.accounts);
+    setStatus($("authStatus"), "Vérification réussie. Choisissez votre profil.", "success");
   } catch (error) {
     showError(error.message);
   } finally {
@@ -208,11 +210,13 @@ $("challengeForm").addEventListener("submit", async event => {
 });
 
 $("backToLogin").addEventListener("click", () => {
+  apiSession = null;
   showAuthPanel("loginPanel");
 });
 
 $("accountForm").addEventListener("submit", async event => {
   event.preventDefault();
+
   const account = currentAccounts[Number($("accountSelect").value)];
   if (!account) return;
 
@@ -222,7 +226,7 @@ $("accountForm").addEventListener("submit", async event => {
 
   try {
     await api("select", { accountId: account.id });
-    setAccountUI(account);
+    openApp(account);
   } catch (error) {
     showError(error.message);
   } finally {
@@ -259,25 +263,21 @@ document.querySelectorAll("[data-goto]").forEach(button => {
   button.addEventListener("click", () => showPage(button.dataset.goto));
 });
 
+function responseData(result) {
+  return result?.data ?? {};
+}
+
 async function loadDashboard() {
-  await Promise.allSettled([
-    loadGrades(),
-    loadHomeworks(),
-    loadTimetable()
-  ]);
+  await Promise.allSettled([loadGrades(), loadHomeworks(), loadTimetable()]);
   updateDashboard();
 }
 
-function extractData(response) {
-  return response?.data ?? response ?? {};
-}
-
 async function loadGrades() {
-  $("gradesTable").innerHTML = '<tr><td colspan="4">Chargement des notes…</td></tr>';
+  $("gradesTable").innerHTML = '<tr><td colspan="4">Chargement…</td></tr>';
 
   try {
     const result = await api("grades");
-    currentGrades = extractData(result);
+    currentGrades = responseData(result);
     renderGrades();
     updateDashboard();
   } catch (error) {
@@ -301,17 +301,19 @@ function renderGrades() {
     select.appendChild(option);
   });
 
-  if (previous && [...select.options].some(option => option.value === previous)) {
+  if (previous && [...select.options].some(o => o.value === previous)) {
     select.value = previous;
   }
 
-  const selected = periods.find(period =>
-    (period.idPeriode || period.codePeriode) === select.value
+  const selected = periods.find(p =>
+    (p.idPeriode || p.codePeriode) === select.value
   ) || periods[0];
 
   const average = selected?.ensembleMatieres?.moyenneGenerale;
   $("generalAverage").textContent = average ? `${average}/20` : "—";
-  $("averageCircle").textContent = average ? `${Math.round(Number(String(average).replace(",", ".")) * 5)}%` : "—";
+  $("averageCircle").textContent = average
+    ? `${Math.round(Number(String(average).replace(",", ".")) * 5)}%`
+    : "—";
   $("averageCaption").textContent = selected?.periode || "Moyenne non communiquée";
 
   const notes = (data.notes || []).filter(note =>
@@ -325,28 +327,38 @@ function renderGrades() {
       <td>${escapeHTML(formatDate(note.date))}</td>
       <td class="mark">${escapeHTML(note.valeur ?? "—")}/${escapeHTML(note.noteSur ?? "20")}</td>
     </tr>
-  `).join("") : '<tr><td colspan="4">Aucune note pour cette période.</td></tr>';
+  `).join("") : '<tr><td colspan="4">Aucune note disponible.</td></tr>';
 
-  const disciplines = selected?.ensembleMatieres?.disciplines || [];
-  $("homeGradeList").innerHTML = disciplines.length
-    ? disciplines.slice(0, 5).map(item => `
-      <div class="data-row">
-        <span class="data-dot"></span>
-        <div><b>${escapeHTML(item.discipline)}</b><small>Moyenne de la matière</small></div>
-        <span class="data-value">${escapeHTML(item.moyenne ?? "—")}</span>
-      </div>
-    `).join("")
-    : "Aucune moyenne par matière disponible.";
+  const subjects = selected?.ensembleMatieres?.disciplines || [];
+  $("homeGradeList").innerHTML = subjects.length ? subjects.slice(0, 5).map(item => `
+    <div class="data-row">
+      <span class="data-dot"></span>
+      <div><b>${escapeHTML(item.discipline)}</b><small>Moyenne de la matière</small></div>
+      <span class="data-value">${escapeHTML(item.moyenne ?? "—")}</span>
+    </div>
+  `).join("") : "Aucune moyenne par matière disponible.";
 }
 
 $("periodSelect").addEventListener("change", renderGrades);
 $("refreshGrades").addEventListener("click", loadGrades);
 
+function flattenHomeworks(data) {
+  if (Array.isArray(data)) return data;
+  const list = [];
+  Object.entries(data || {}).forEach(([date, items]) => {
+    if (Array.isArray(items)) {
+      items.forEach(item => list.push({ ...item, dateDevoir: date }));
+    }
+  });
+  return list;
+}
+
 async function loadHomeworks() {
-  $("homeworkList").textContent = "Chargement des devoirs…";
+  $("homeworkList").textContent = "Chargement…";
+
   try {
     const result = await api("homeworks");
-    currentHomeworks = extractData(result);
+    currentHomeworks = responseData(result);
     renderHomeworks();
     updateDashboard();
   } catch (error) {
@@ -355,54 +367,36 @@ async function loadHomeworks() {
   }
 }
 
-function flattenHomeworks(data) {
-  const list = [];
-  if (Array.isArray(data)) {
-    data.forEach(item => list.push(item));
-    return list;
-  }
-
-  Object.entries(data || {}).forEach(([date, items]) => {
-    if (!Array.isArray(items)) return;
-    items.forEach(item => list.push({ ...item, dateDevoir: date }));
-  });
-
-  return list;
-}
-
 function renderHomeworks() {
   const list = flattenHomeworks(currentHomeworks);
-  const html = list.length ? list.map(item => `
+
+  const makeRow = item => `
     <div class="data-row">
       <span class="data-dot"></span>
       <div>
         <b>${escapeHTML(item.matiere || item.codeMatiere || "Devoir")}</b>
-        <small>${escapeHTML(item.dateDevoir ? formatDate(item.dateDevoir) : formatDate(item.donneLe))}</small>
+        <small>${escapeHTML(formatDate(item.dateDevoir || item.donneLe))}</small>
       </div>
       <span class="data-value">${item.effectue ? "Effectué" : "À faire"}</span>
-    </div>
-  `).join("") : "Aucun devoir communiqué.";
+    </div>`;
 
-  $("homeworkList").innerHTML = html;
-  $("homeHomeworkList").innerHTML = list.slice(0, 4).map(item => `
-    <div class="data-row">
-      <span class="data-dot"></span>
-      <div><b>${escapeHTML(item.matiere || item.codeMatiere || "Devoir")}</b>
-      <small>${escapeHTML(item.dateDevoir ? formatDate(item.dateDevoir) : formatDate(item.donneLe))}</small></div>
-      <span class="data-value">${item.effectue ? "Fait" : "À faire"}</span>
-    </div>
-  `).join("") || "Aucun devoir communiqué.";
+  $("homeworkList").innerHTML = list.length
+    ? list.map(makeRow).join("")
+    : "Aucun devoir communiqué.";
+  $("homeHomeworkList").innerHTML = list.length
+    ? list.slice(0, 4).map(makeRow).join("")
+    : "Aucun devoir communiqué.";
 }
 
 $("refreshHomeworks").addEventListener("click", loadHomeworks);
 
 async function loadTimetable() {
   const date = $("timetableDate").value || new Date().toISOString().slice(0, 10);
-  $("timetableList").textContent = "Chargement de l'emploi du temps…";
+  $("timetableList").textContent = "Chargement…";
 
   try {
     const result = await api("timetable", { date });
-    currentTimetable = extractData(result);
+    currentTimetable = responseData(result);
     renderTimetable();
     updateDashboard();
   } catch (error) {
@@ -419,12 +413,17 @@ function renderTimetable() {
   $("timetableList").innerHTML = sorted.length ? sorted.map(item => {
     const start = String(item.start_date || "").slice(11, 16);
     const end = String(item.end_date || "").slice(11, 16);
+
     return `
       <div class="schedule-row">
         <time>${escapeHTML(start || "—")}</time>
         <div class="lesson">
           <b>${escapeHTML(item.matiere || item.text || "Cours")}</b>
-          <small>${escapeHTML([end ? `Fin ${end}` : "", item.salle || "", item.prof || ""].filter(Boolean).join(" · "))}</small>
+          <small>${escapeHTML([
+            end ? `Fin ${end}` : "",
+            item.salle || "",
+            item.prof || ""
+          ].filter(Boolean).join(" · "))}</small>
         </div>
       </div>`;
   }).join("") : "Aucun cours communiqué pour cette date.";
@@ -438,15 +437,20 @@ function updateDashboard() {
   $("homeAverage").textContent = average ? `${average}/20` : "—";
 
   const homeworkList = flattenHomeworks(currentHomeworks);
-  $("homeworkCount").textContent = currentHomeworks ? homeworkList.filter(item => !item.effectue).length : "—";
+  $("homeworkCount").textContent = currentHomeworks
+    ? homeworkList.filter(item => !item.effectue).length
+    : "—";
 
   const courses = Array.isArray(currentTimetable) ? currentTimetable : [];
   $("courseCount").textContent = currentTimetable ? courses.length : "—";
 }
 
+$("refreshTimetable").addEventListener("click", loadTimetable);
+
 function toggleTheme() {
   document.body.classList.toggle("dark");
-  $("themeButton").textContent = document.body.classList.contains("dark") ? "☀" : "☾";
+  $("themeButton").textContent =
+    document.body.classList.contains("dark") ? "☀" : "☾";
 }
 
 $("themeButton").addEventListener("click", toggleTheme);
@@ -456,14 +460,16 @@ async function logout() {
   try {
     await api("logout");
   } catch {
-    // Le cookie local sera supprimé côté navigateur à la fermeture de la session.
+    // La session est de toute façon supprimée de la mémoire ci-dessous.
   }
 
+  apiSession = null;
   currentAccounts = [];
   currentAccount = null;
   currentGrades = null;
   currentHomeworks = null;
   currentTimetable = null;
+  pendingUsername = "";
 
   $("appView").hidden = true;
   $("authView").hidden = false;
@@ -471,7 +477,7 @@ async function logout() {
   $("challengePassword").value = "";
   $("username").value = "";
   showAuthPanel("loginPanel");
-  status($("authStatus"), "Vous êtes déconnecté.", "success");
+  setStatus($("authStatus"), "Vous êtes déconnecté.", "success");
 }
 
 $("logoutButton").addEventListener("click", logout);
@@ -494,24 +500,3 @@ overlay.addEventListener("click", closeMenu);
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") closeMenu();
 });
-
-// Vérifie au chargement si une session existe déjà.
-// Le serveur ne renvoie jamais le jeton au JavaScript.
-(async function restoreSession() {
-  try {
-    const result = await api("session");
-    if (result.authenticated && result.accounts?.length) {
-      currentAccounts = result.accounts;
-      const account = currentAccounts.find(item => String(item.id) === String(result.accountId));
-      if (account) {
-        setAccountUI(account);
-      } else {
-        $("authView").hidden = false;
-        $("appView").hidden = true;
-        showAccountPicker(currentAccounts);
-      }
-    }
-  } catch {
-    // Aucune session active : le formulaire de connexion reste affiché.
-  }
-})();

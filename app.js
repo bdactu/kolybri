@@ -315,7 +315,10 @@ $("accountForm").addEventListener("submit", async event => {
   button.textContent = "Ouverture…";
 
   try {
-    await api("select", { accountId: account.id });
+    await api("select", {
+  accountId: account.id,
+  account
+});
     openApp(account);
   } catch (error) {
     showError(error.message);

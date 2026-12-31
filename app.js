@@ -268,7 +268,9 @@ function responseData(result) {
 }
 
 async function loadDashboard() {
-  await Promise.allSettled([loadGrades(), loadHomeworks(), loadTimetable()]);
+  await loadGrades();
+  await loadHomeworks();
+  await loadTimetable();
   updateDashboard();
 }
 
